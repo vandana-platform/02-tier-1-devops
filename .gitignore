@@ -15,3 +15,9 @@ override.tf.json
 *.tfvars.json
 CONTEXT.md
 JOURNAL.md
+
+# Terraform saved plan files
+*.tfplan
+*.tfplan.json
+tfplan
+tfplan.json
