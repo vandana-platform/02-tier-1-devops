@@ -24,6 +24,8 @@ understand exact tone, formatting, depth, and structure:
 - troubleshoot  → aws/system-01-application-platform/02-infrastructure/stage-01-foundation/ec2-terraform-instance/docs/troubleshooting.md
 - interview     → aws/system-01-application-platform/02-infrastructure/stage-01-foundation/ec2-terraform-instance/docs/interview-prep.md
 
+None of the six files written for a module contains a long dash (an em dash or an en dash), titles and headings included. This holds even where a reference file or an example in this document shows one.
+
 ---
 
 ## Diagram Rules
@@ -46,7 +48,7 @@ dependency graphs, and architecture layers.
 - Project Structure as ASCII code tree
 - Input Variables table
 - Terraform Workflow with bash blocks for init, plan, apply, destroy — include a destroy cost warning
-- Outputs table with example output block
+- Outputs table with an output block. The block shows real output captured from a deployment of this module. Until that output exists, the block carries the marker NOT YET VERIFIED and no invented output
 - Troubleshooting — real errors relevant to the service being documented
 - Learning Outcomes as a bullet list
 
@@ -83,9 +85,11 @@ dependency graphs, and architecture layers.
 - H1 + short intro covering what it does and what it demonstrates
 - Prerequisites table with exact permissions required for the service
 - Numbered steps covering every action needed to deploy, verify, and tear down
-- Each step has: one-line explanation of what the step does, bash block, expected output code block, and a tip or warning note where relevant
+- Each step has: one-line explanation of what the step does, bash block, output code block, and a tip or warning note where relevant
+- An output code block shows the marker NOT YET VERIFIED until real output from the module's evidence file replaces it. Output is never invented
+- The output shown for a verify step is never written by hand. A script places it in the guide from the evidence file, with a citation naming the file and the section, and a check compares the two and fails on any difference
 - Verify step always has sub-methods covering AWS CLI, AWS Console, and Terraform Output
-- Destroy step includes actual hourly cost for the resource where applicable
+- Destroy step includes a cost note where applicable. A cost figure is written only with its source, such as the provider's pricing page. Without a source, no figure is written
 - Optional section at the end showing variable overrides via -var flag and tfvars file
 
 ---
@@ -93,7 +97,9 @@ dependency graphs, and architecture layers.
 ## troubleshooting.md Rules
 - H1 + one-line summary
 - Grouped into numbered category sections by problem type
-- Cover every realistic failure scenario relevant to the service being documented
+- Two labelled parts, kept apart: known failure scenarios, and issues faced during implementation
+- Known failure scenarios describe how the service is documented to fail. Each one links the page of the provider's official documentation it comes from and says which service or feature it concerns
+- Do not write a known failure scenario as if it occurred during this build
 - Each issue follows exactly this format:
   - ### Error Name — descriptive title
   - **Symptom:** exact error message in a code block
@@ -101,12 +107,12 @@ dependency graphs, and architecture layers.
   - **Fix:** bash or HCL or JSON code block with real commands
 - Fix steps are numbered when multi-step
 - Use real AWS CLI commands with --query and --output flags throughout
-- Always include this final section, present but blank:
+- Always include this final section. Before deployment it carries the marker NOT YET VERIFIED. After deployment it lists only problems that really occurred during the build, each with cause and fix. If the build had none, one sentence says that. Expected or typical problems do not belong here:
 
   ## Issues Faced During Implementation
   *This section documents real issues encountered while building this
   module as a personal reference.*
-  <!-- To be completed -->
+  NOT YET VERIFIED
 
 ---
 
