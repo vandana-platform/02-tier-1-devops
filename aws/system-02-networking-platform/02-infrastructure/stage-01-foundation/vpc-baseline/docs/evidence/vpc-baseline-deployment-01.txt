@@ -1,0 +1,256 @@
+Evidence file vpc-baseline-deployment-01.txt
+Project T2-AWS-08 vpc-baseline. Every line below was produced by deployment-01 of this project, the first deployment under the project standard.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>, and public IP addresses as <PUBLIC_IP_A>, <PUBLIC_IP_B> and so on, each the same address wherever it appears.
+<PUBLIC_IP_A> is the Elastic IP of the NAT gateway. <PUBLIC_IP_B> is the public address of the public fixture instance.
+Not masked: resource IDs, and the private ranges and addresses of the project's own code.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Added after the first review, by plat-s008-12-evidence-addresses-apply.py, from the saved outputs of this deployment's own apply script and destroy script: the resource addresses in the blocks APPLY and DESTROY, and the lines there on how the scripts ran the two commands. Nothing else in the file was changed.
+The test fixture ran the image ami-000d209a4fc9822c4, Amazon Linux 2023 for x86_64, on three t3.micro instances.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply vpc-baseline-deployment-01.tfplan
+Apply complete! Resources: 18 added, 0 changed, 0 destroyed.
+the apply script ran this command with -input=false and -no-color before the plan's name
+resource addresses the saved plan held, 18, as the apply script showed them before the typed yes:
+  aws_eip.nat
+  aws_instance.fixture_private[0]
+  aws_instance.fixture_private[1]
+  aws_instance.fixture_public[0]
+  aws_internet_gateway.main
+  aws_nat_gateway.main
+  aws_route_table.private
+  aws_route_table.public
+  aws_route_table_association.private[0]
+  aws_route_table_association.private[1]
+  aws_route_table_association.public[0]
+  aws_route_table_association.public[1]
+  aws_security_group.fixture[0]
+  aws_subnet.private[0]
+  aws_subnet.private[1]
+  aws_subnet.public[0]
+  aws_subnet.public[1]
+  aws_vpc.main
+source of the 18 lines: plat-s008-08c-apply-apply-r1.txt, the saved output of the apply script of this deployment
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output
+internet_gateway_id = "igw-01fbc9cf72228e9f4"
+nat_gateway_id = "nat-0a630a79fa2bca8a4"
+private_subnet_ids = [
+  "subnet-030c8e4e43fdad045",
+  "subnet-0f3e9dfe0183c9d4f",
+]
+public_subnet_ids = [
+  "subnet-07a81594983bdb2f3",
+  "subnet-052595dd2b72bf785",
+]
+vpc_id = "vpc-07f37831242a97c23"
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK VPC --
+$ aws ec2 describe-vpcs --filters Name=tag:Project,Values=tier2-vpc-baseline --query 'Vpcs[].{Vpc:VpcId,Cidr:CidrBlock,State:State,Tags:Tags[].[Key,Value]}' --output json
+[
+    {
+        "Vpc": "vpc-07f37831242a97c23",
+        "Cidr": "10.0.0.0/16",
+        "State": "available",
+        "Tags": [
+            [
+                "ManagedBy",
+                "terraform"
+            ],
+            [
+                "Name",
+                "tier2-vpc-baseline-vpc"
+            ],
+            [
+                "Tier",
+                "tier2"
+            ],
+            [
+                "Project",
+                "tier2-vpc-baseline"
+            ]
+        ]
+    }
+]
+-- END BLOCK --
+-- BLOCK SUBNETS --
+$ aws ec2 describe-subnets --filters Name=tag:Project,Values=tier2-vpc-baseline --query 'sort_by(Subnets,&CidrBlock)[].[SubnetId,CidrBlock,AvailabilityZone,State,MapPublicIpOnLaunch]' --output text
+subnet-07a81594983bdb2f3	10.0.1.0/24	us-east-1a	available	True
+subnet-030c8e4e43fdad045	10.0.10.0/24	us-east-1a	available	False
+subnet-0f3e9dfe0183c9d4f	10.0.11.0/24	us-east-1b	available	False
+subnet-052595dd2b72bf785	10.0.2.0/24	us-east-1b	available	True
+-- END BLOCK --
+-- BLOCK I1 --
+$ aws ec2 describe-route-tables --filters Name=tag:Name,Values=tier2-vpc-baseline-public-rt --query 'RouteTables[].{RouteTable:RouteTableId,Routes:Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId,State],Subnets:Associations[].SubnetId}' --output json
+[
+    {
+        "RouteTable": "rtb-0b02485d11e8699ab",
+        "Routes": [
+            [
+                "10.0.0.0/16",
+                "local",
+                null,
+                "active"
+            ],
+            [
+                "0.0.0.0/0",
+                "igw-01fbc9cf72228e9f4",
+                null,
+                "active"
+            ]
+        ],
+        "Subnets": [
+            "subnet-052595dd2b72bf785",
+            "subnet-07a81594983bdb2f3"
+        ]
+    }
+]
+result: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws ec2 describe-route-tables --filters Name=tag:Name,Values=tier2-vpc-baseline-private-rt --query 'RouteTables[].{RouteTable:RouteTableId,Routes:Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId,State],Subnets:Associations[].SubnetId}' --output json
+[
+    {
+        "RouteTable": "rtb-0f0e7eafcbf415f71",
+        "Routes": [
+            [
+                "10.0.0.0/16",
+                "local",
+                null,
+                "active"
+            ],
+            [
+                "0.0.0.0/0",
+                null,
+                "nat-0a630a79fa2bca8a4",
+                "active"
+            ]
+        ],
+        "Subnets": [
+            "subnet-0f3e9dfe0183c9d4f",
+            "subnet-030c8e4e43fdad045"
+        ]
+    }
+]
+result: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws ec2 describe-nat-gateways --filter Name=tag:Project,Values=tier2-vpc-baseline --query 'NatGateways[].[NatGatewayId,State,SubnetId,NatGatewayAddresses[0].AllocationId,NatGatewayAddresses[0].PublicIp]' --output text
+nat-0a630a79fa2bca8a4	available	subnet-07a81594983bdb2f3	eipalloc-059a7883c15ff61ca	<PUBLIC_IP_A>
+result: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+output | value from terraform output | ID inspected | inspected as | match
+vpc_id | vpc-07f37831242a97c23 | vpc-07f37831242a97c23 | the VPC carrying the project tag | yes
+public_subnet_ids | subnet-07a81594983bdb2f3 subnet-052595dd2b72bf785 | subnet-07a81594983bdb2f3 subnet-052595dd2b72bf785 | the subnets of the public route table | yes
+private_subnet_ids | subnet-030c8e4e43fdad045 subnet-0f3e9dfe0183c9d4f | subnet-030c8e4e43fdad045 subnet-0f3e9dfe0183c9d4f | the subnets of the private route table | yes
+nat_gateway_id | nat-0a630a79fa2bca8a4 | nat-0a630a79fa2bca8a4 | the NAT gateway inspected in I3 | yes
+internet_gateway_id | igw-01fbc9cf72228e9f4 | igw-01fbc9cf72228e9f4 | the internet gateway carrying the project tag | yes
+default route of the public route table -> igw-01fbc9cf72228e9f4 | internet gateway igw-01fbc9cf72228e9f4 | yes
+result: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+instance tier2-vpc-baseline-fixture-private-1 i-0801393947ebb8656
+  subnet: subnet-030c8e4e43fdad045 (private subnet 1)
+  private address: 10.0.10.80
+  public address: none
+  address it is seen from: <PUBLIC_IP_A> (after 1 attempts)
+  NAT gateway's public address: <PUBLIC_IP_A>
+  result: PASS
+instance tier2-vpc-baseline-fixture-private-2 i-069d223e1193d07bb
+  subnet: subnet-0f3e9dfe0183c9d4f (private subnet 2)
+  private address: 10.0.11.182
+  public address: none
+  address it is seen from: <PUBLIC_IP_A> (after 1 attempts)
+  NAT gateway's public address: <PUBLIC_IP_A>
+  result: PASS
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+instance tier2-vpc-baseline-fixture-private-1 i-0801393947ebb8656
+  public address: none
+  route table of its subnet subnet-030c8e4e43fdad045: rtb-0f0e7eafcbf415f71
+    route 10.0.0.0/16 -> local (active)
+    route 0.0.0.0/0 -> nat-0a630a79fa2bca8a4 (active)
+  route to an internet gateway in that table: none
+  result: PASS (inspection; nothing probed the instance from outside)
+instance tier2-vpc-baseline-fixture-private-2 i-069d223e1193d07bb
+  public address: none
+  route table of its subnet subnet-0f3e9dfe0183c9d4f: rtb-0f0e7eafcbf415f71
+    route 10.0.0.0/16 -> local (active)
+    route 0.0.0.0/0 -> nat-0a630a79fa2bca8a4 (active)
+  route to an internet gateway in that table: none
+  result: PASS (inspection; nothing probed the instance from outside)
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+instance tier2-vpc-baseline-fixture-public-1 i-09be6e4fb75ef187a
+  subnet: subnet-07a81594983bdb2f3 (public subnet 1)
+  private address: 10.0.1.49
+  public address: <PUBLIC_IP_B>
+  address it is seen from: <PUBLIC_IP_B> (after 1 attempts)
+  NAT gateway's public address: <PUBLIC_IP_A>
+  result: PASS
+result of B3: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+$ terraform destroy -var="enable_test_fixture=true"
+Destroy complete! Resources: 18 destroyed.
+read back: the state lists no resource
+the destroy script ran this command with -input=false, -no-color and -auto-approve, after a typed yes given to the script
+resource addresses the state listed before the destroy, 18, from terraform state list:
+  aws_eip.nat
+  aws_instance.fixture_private[0]
+  aws_instance.fixture_private[1]
+  aws_instance.fixture_public[0]
+  aws_internet_gateway.main
+  aws_nat_gateway.main
+  aws_route_table.private
+  aws_route_table.public
+  aws_route_table_association.private[0]
+  aws_route_table_association.private[1]
+  aws_route_table_association.public[0]
+  aws_route_table_association.public[1]
+  aws_security_group.fixture[0]
+  aws_subnet.private[0]
+  aws_subnet.private[1]
+  aws_subnet.public[0]
+  aws_subnet.public[1]
+  aws_vpc.main
+source of the 18 lines: plat-s008-10b-destroy-apply-r1.txt, the saved output of the destroy script of this deployment
+the two lists hold the same 18 addresses: yes
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check in us-east-1 after the destroy, with the count it returned
+NAT gateways not in the state deleted: 0
+Elastic IPs in the region: 0
+network interfaces in the project's VPC vpc-07f37831242a97c23: 0
+fixture instances not terminated: 0
+instances not terminated, any kind: 0
+the fixture's security group: 0
+volumes not attached to anything: 0
+volumes in the region, any state: 0
+subnets carrying the project's tag: 0
+route tables carrying the project's tag: 0
+internet gateways carrying the project's tag: 0
+VPCs carrying the project's tag: 0
+VPCs with the project's range 10.0.0.0/16: 0
+VPCs in the region, any: 0
+the local state lists no resource: yes
+checks that were not 0 at the first read and were repeated until they were: none
+result of the cleanup: PASS, nothing of this deployment is left
+-- END BLOCK --
