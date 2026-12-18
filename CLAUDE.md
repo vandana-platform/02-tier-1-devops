@@ -28,7 +28,7 @@ Before any document is written, read this file's template for it and the same do
 - Two kinds of statement. A statement about this project names what it rests on: a code file, a decision in `docs/design-decisions.md` by its number, or a section and block of the evidence file. A statement about how AWS or Terraform behaves links the official page it comes from.
 - Output of the project is never typed by hand. It is placed by a script from the evidence file, inside evidence markers (below), with its citation.
 - A section that depends on execution carries the marker `NOT YET VERIFIED` until evidence exists. A finished project has no marker left.
-- No account number, ARN, public IP address, key, token or email address. Public addresses in placed output appear as the placeholders of the evidence file (`<PUBLIC_IP_A>` and so on).
+- No account number, unmasked ARN, public IP address, key, token or email address. An ARN in placed output keeps its form and carries `<AWS_ACCOUNT_ID>` in place of the account number. Public addresses in placed output appear as the placeholders of the evidence file (`<PUBLIC_IP_A>` and so on).
 - Sections are separated by a line holding `---`.
 
 ### Evidence markers
