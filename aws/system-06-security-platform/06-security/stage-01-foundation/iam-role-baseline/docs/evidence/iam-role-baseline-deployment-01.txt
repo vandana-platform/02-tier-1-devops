@@ -1,0 +1,197 @@
+Evidence file iam-role-baseline-deployment-01.txt
+Project T2-AWS-02 iam-role-baseline. Every line below was produced by deployment-01 of this project.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>, also inside an ARN.
+Not masked: the names of the role and the policy, which the project's own code gives.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+The behavior checks are policy simulations of the role's policies. No check assumed the role, and the code creates no instance profile.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color iam-role-baseline-deployment-01.tfplan
+Apply complete! Resources: 3 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 3, from terraform state list:
+  aws_iam_policy.ec2_read_policy
+  aws_iam_role.ec2_role
+  aws_iam_role_policy_attachment.attach_policy
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+iam_role_arn = "arn:aws:iam::<AWS_ACCOUNT_ID>:role/ec2-baseline-role"
+iam_role_name = "ec2-baseline-role"
+policy_arn = "arn:aws:iam::<AWS_ACCOUNT_ID>:policy/ec2-read-only-policy"
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws iam get-role --role-name ec2-baseline-role --query 'Role.{Name:RoleName,Path:Path,Trust:AssumeRolePolicyDocument}' --output json
+{
+    "Name": "ec2-baseline-role",
+    "Path": "/",
+    "Trust": {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {
+                    "Service": "ec2.amazonaws.com"
+                },
+                "Action": "sts:AssumeRole"
+            }
+        ]
+    }
+}
+result: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws iam get-policy --policy-arn arn:aws:iam::<AWS_ACCOUNT_ID>:policy/ec2-read-only-policy --query 'Policy.{Name:PolicyName,Path:Path,DefaultVersion:DefaultVersionId,Attachments:AttachmentCount}' --output json
+{
+    "Name": "ec2-read-only-policy",
+    "Path": "/",
+    "DefaultVersion": "v1",
+    "Attachments": 1
+}
+$ aws iam get-policy-version --policy-arn arn:aws:iam::<AWS_ACCOUNT_ID>:policy/ec2-read-only-policy --version-id v1 --query 'PolicyVersion.{Version:VersionId,Default:IsDefaultVersion,Document:Document}' --output json
+{
+    "Version": "v1",
+    "Default": true,
+    "Document": {
+        "Statement": [
+            {
+                "Action": [
+                    "ec2:Describe*"
+                ],
+                "Effect": "Allow",
+                "Resource": "*"
+            }
+        ],
+        "Version": "2012-10-17"
+    }
+}
+result: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws iam list-attached-role-policies --role-name ec2-baseline-role --query 'AttachedPolicies[].PolicyName' --output json
+[
+    "ec2-read-only-policy"
+]
+$ aws iam list-role-policies --role-name ec2-baseline-role --query PolicyNames --output json
+[]
+result: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws iam list-role-tags --role-name ec2-baseline-role --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "ec2-baseline-role"
+    ],
+    [
+        "Project",
+        "tier2-iam-role-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws iam list-policy-tags --policy-arn arn:aws:iam::<AWS_ACCOUNT_ID>:policy/ec2-read-only-policy --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "ec2-read-only-policy"
+    ],
+    [
+        "Project",
+        "tier2-iam-role-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+result: PASS
+-- END BLOCK --
+-- BLOCK I5 --
+$ aws iam list-instance-profiles-for-role --role-name ec2-baseline-role --query 'InstanceProfiles[].InstanceProfileName' --output json
+[]
+result: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+$ aws iam simulate-principal-policy --policy-source-arn arn:aws:iam::<AWS_ACCOUNT_ID>:role/ec2-baseline-role --action-names ec2:DescribeInstances ec2:DescribeVpcs --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output json
+[
+    [
+        "ec2:DescribeInstances",
+        "allowed"
+    ],
+    [
+        "ec2:DescribeVpcs",
+        "allowed"
+    ]
+]
+policy simulation of the role's policies; not a live call made by an instance
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+$ aws iam simulate-principal-policy --policy-source-arn arn:aws:iam::<AWS_ACCOUNT_ID>:role/ec2-baseline-role --action-names ec2:RunInstances ec2:TerminateInstances s3:ListAllMyBuckets iam:CreateUser --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output json
+[
+    [
+        "ec2:RunInstances",
+        "implicitDeny"
+    ],
+    [
+        "ec2:TerminateInstances",
+        "implicitDeny"
+    ],
+    [
+        "s3:ListAllMyBuckets",
+        "implicitDeny"
+    ],
+    [
+        "iam:CreateUser",
+        "implicitDeny"
+    ]
+]
+policy simulation of the role's policies; not a live call made by an instance
+result of B2: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+$ terraform destroy -input=false -no-color -auto-approve
+Destroy complete! Resources: 3 destroyed.
+the destroy script ran this command after a typed yes given to the script
+resource addresses in the state directly before the destroy, 3, from terraform state list:
+  aws_iam_policy.ec2_read_policy
+  aws_iam_role.ec2_role
+  aws_iam_role_policy_attachment.attach_policy
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check of the account after the destroy
+role ec2-baseline-role: absent
+customer managed policy ec2-read-only-policy: absent
+versions of the policy ec2-read-only-policy: absent
+instance profile ec2-baseline-role: absent
+the local state lists no resource: yes
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent at the first read and were repeated until they were: none
+result of the cleanup: PASS, nothing of this deployment is left
+-- END BLOCK --
