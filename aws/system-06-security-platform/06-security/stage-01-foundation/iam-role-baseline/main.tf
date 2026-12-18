@@ -29,6 +29,10 @@ resource "aws_iam_role" "ec2_role" {
       }
     ]
   })
+
+  tags = {
+    Name = var.role_name
+  }
 }
 
 resource "aws_iam_policy" "ec2_read_policy" {
@@ -49,6 +53,10 @@ resource "aws_iam_policy" "ec2_read_policy" {
       }
     ]
   })
+
+  tags = {
+    Name = var.policy_name
+  }
 }
 
 resource "aws_iam_role_policy_attachment" "attach_policy" {
