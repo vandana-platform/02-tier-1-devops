@@ -25,3 +25,9 @@ variable "policy_name" {
   type        = string
   default     = "ec2-read-only-policy"
 }
+
+variable "project_name" {
+  description = "Value of the Project tag, set on every taggable resource through the provider's default_tags"
+  type        = string
+  default     = "tier2-iam-role-baseline"
+}
