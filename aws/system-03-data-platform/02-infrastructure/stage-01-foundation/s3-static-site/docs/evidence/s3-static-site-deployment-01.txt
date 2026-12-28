@@ -1,0 +1,168 @@
+Evidence file s3-static-site-deployment-01.txt
+Project T2-AWS-05 s3-static-site. Every line below was produced by deployment-01 of this project.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>. The ARN of an S3 bucket holds no account ID and is shown as it is.
+Not masked: the name of the bucket and its two endpoints, which the project's own code and the Region give.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+Each line that begins with the word request is one HTTP request the script sent itself, with no credentials. Of its answer the file
+keeps the status, the content type, the length, whether the body equals the uploaded file and, for a refusal, the error code.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color s3-static-site-deployment-01.tfplan
+Apply complete! Resources: 4 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 4, from terraform state list:
+  aws_s3_bucket.static_site
+  aws_s3_bucket_policy.static_site
+  aws_s3_bucket_public_access_block.static_site
+  aws_s3_bucket_website_configuration.static_site
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+bucket_name = "plat-tier2-s3-static-site-01"
+website_endpoint = "plat-tier2-s3-static-site-01.s3-website-us-east-1.amazonaws.com"
+-- END BLOCK --
+-- BLOCK FIXTURE --
+two test objects, uploaded after the apply and removed before the destroy; one line of plain text each
+the script ran the two uploads inside the folder that holds the two files
+$ aws s3api put-object --bucket plat-tier2-s3-static-site-01 --key index.html --body index.html --content-type text/html --query ServerSideEncryption --output text
+AES256
+$ aws s3api put-object --bucket plat-tier2-s3-static-site-01 --key error.html --body error.html --content-type text/html --query ServerSideEncryption --output text
+AES256
+$ aws s3api list-objects-v2 --bucket plat-tier2-s3-static-site-01 --query 'Contents[].[Key,Size]' --output json
+[
+    [
+        "error.html",
+        71
+    ],
+    [
+        "index.html",
+        71
+    ]
+]
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws s3api get-bucket-website --bucket plat-tier2-s3-static-site-01 --query '{Index:IndexDocument.Suffix,Error:ErrorDocument.Key}' --output json
+{
+    "Index": "index.html",
+    "Error": "error.html"
+}
+result: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws s3api get-bucket-policy --bucket plat-tier2-s3-static-site-01 --query Policy --output text
+{"Version":"2012-10-17","Statement":[{"Sid":"PublicReadGetObject","Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::plat-tier2-s3-static-site-01/*"}]}
+result: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws s3api get-public-access-block --bucket plat-tier2-s3-static-site-01 --query PublicAccessBlockConfiguration --output json
+{
+    "BlockPublicAcls": true,
+    "IgnorePublicAcls": true,
+    "BlockPublicPolicy": false,
+    "RestrictPublicBuckets": false
+}
+result: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws s3api get-bucket-policy-status --bucket plat-tier2-s3-static-site-01 --query PolicyStatus.IsPublic --output json
+true
+result: PASS
+-- END BLOCK --
+-- BLOCK I5 --
+$ aws s3api get-bucket-tagging --bucket plat-tier2-s3-static-site-01 --query 'sort_by(TagSet,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "plat-tier2-s3-static-site-01"
+    ],
+    [
+        "Project",
+        "tier2-s3-static-site"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+result: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+request: GET / at the website endpoint, host plat-tier2-s3-static-site-01.s3-website-us-east-1.amazonaws.com, scheme http, no credentials
+answer: status 200, content type text/html, 71 bytes
+the body equals the uploaded index.html, byte for byte: yes
+reads made until this answer: 1
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+request: GET /plat-no-such-object.html at the website endpoint, host plat-tier2-s3-static-site-01.s3-website-us-east-1.amazonaws.com, scheme http, no credentials
+the bucket holds no object of that key
+answer: status 404, content type text/html, 71 bytes
+the body equals the uploaded error.html, byte for byte: yes
+reads made until this answer: 1
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+request: PUT /plat-b3-anonymous-write.txt at the REST endpoint, host plat-tier2-s3-static-site-01.s3.us-east-1.amazonaws.com, scheme https, no credentials, a body of one line
+answer: status 403, content type application/xml, 243 bytes
+error code in the answer: AccessDenied
+result of B3: PASS
+-- END BLOCK --
+-- BLOCK B4 --
+request: GET / at the REST endpoint, host plat-tier2-s3-static-site-01.s3.us-east-1.amazonaws.com, scheme https, no credentials: a listing of the bucket
+answer: status 403, content type application/xml, 243 bytes
+error code in the answer: AccessDenied
+result of B4: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+the destroy script ran the commands of this block after one typed yes given to the script
+first the two test objects were removed and the whole bucket was read again:
+$ aws s3api get-bucket-versioning --bucket plat-tier2-s3-static-site-01 --query Status --output text
+None
+$ aws s3api delete-object --bucket plat-tier2-s3-static-site-01 --key index.html --query DeleteMarker --output text
+None
+$ aws s3api delete-object --bucket plat-tier2-s3-static-site-01 --key error.html --query DeleteMarker --output text
+None
+$ aws s3api list-objects-v2 --bucket plat-tier2-s3-static-site-01 --query 'Contents[].Key' --output json
+null
+$ aws s3api list-object-versions --bucket plat-tier2-s3-static-site-01 --query '{Versions:length(Versions||`[]`),DeleteMarkers:length(DeleteMarkers||`[]`)}' --output json
+{
+    "Versions": 0,
+    "DeleteMarkers": 0
+}
+then the destroy:
+$ terraform destroy -input=false -no-color -auto-approve -var bucket_name=plat-tier2-s3-static-site-01
+Destroy complete! Resources: 4 destroyed.
+resource addresses in the state directly before the destroy, 4, from terraform state list:
+  aws_s3_bucket.static_site
+  aws_s3_bucket_policy.static_site
+  aws_s3_bucket_public_access_block.static_site
+  aws_s3_bucket_website_configuration.static_site
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource, and the bucket was read as absent
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check of the account after the destroy
+the bucket plat-tier2-s3-static-site-01: absent
+a bucket of the account with the tag Project = tier2-s3-static-site: absent
+the local state lists no resource: yes
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent at the first read and were repeated until they were: none
+result of the cleanup: PASS, nothing of this deployment is left
+-- END BLOCK --

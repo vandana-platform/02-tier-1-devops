@@ -1,8 +1,12 @@
-# Architecture — S3 Static Site
+# Architecture: S3 Static Site
+
+How the bucket, its website configuration, its public access block and its bucket policy are declared in Terraform, and how they relate.
+
+---
 
 ## Overview
 
-This project provisions an Amazon S3 bucket configured for **static website hosting**, with public read access enforced through a bucket policy and relaxed public access block settings. It serves as the **foundation-level static content delivery capability** for the Data Platform (`system-03`, `stage-01-foundation`).
+This project provisions one Amazon S3 general purpose bucket, turns on static website hosting for it, sets the four settings of its public access block and attaches a bucket policy that lets everyone read its objects, using Terraform. It serves as the **foundation-level static content delivery capability** for the Data Platform (`system-03`, `stage-01-foundation`).
 
 ```
 Tier-1 DevOps
@@ -12,153 +16,161 @@ Tier-1 DevOps
             └── s3-static-site
 ```
 
+This document describes what the Terraform code in this folder declares. It is written from the code. What a deployment of it showed is in `README.md` and `docs/setup-guide.md`, each statement with its evidence.
+
 ---
 
 ## Infrastructure Components
 
+The bucket name is the variable `bucket_name`, which has no default in `variables.tf`.
+
 ```
-AWS Account (us-east-1)
-└── S3
-    └── Bucket: <var.bucket_name>
-        ├── Website configuration
-        │   ├── Index document: index.html
-        │   └── Error document: error.html
-        ├── Public access block
-        │   ├── block_public_acls:       false
-        │   ├── block_public_policy:     false
-        │   ├── ignore_public_acls:      false
-        │   └── restrict_public_buckets: false
-        └── Bucket policy
-            └── Statement: Allow s3:GetObject, Principal "*", Resource <arn>/*
+S3 bucket  <bucket_name>
+│
+├── Website configuration
+│   ├── index document  index.html
+│   └── error document  error.html
+│
+├── Public access block
+│   ├── block_public_acls        true
+│   ├── ignore_public_acls       true
+│   ├── block_public_policy      false
+│   └── restrict_public_buckets  false
+│
+└── Bucket policy  (one statement)
+    └── Allow  s3:GetObject  to  *  on  arn:aws:s3:::<bucket_name>/*
+
+No object, no CloudFront distribution, no versioning, no access logging, no force_destroy.
 ```
+
+The four resource blocks of `main.tf` create four resources: one bucket and three settings of that bucket.
 
 ---
 
 ## Terraform File Responsibilities
 
 | File | Purpose |
-|------|---------|
-| `versions.tf` | Pins Terraform CLI (`>= 1.0`) and AWS provider (`~> 5.0`) to ensure reproducible runs |
-| `provider.tf` | Configures the AWS provider; region is driven by the `aws_region` variable (default `us-east-1`) |
-| `variables.tf` | Declares all input variables: `aws_region`, `bucket_name` (required), and `environment` |
-| `main.tf` | Declares the four S3 resources that constitute the static site baseline (see below) |
-| `outputs.tf` | Exports `bucket_name` and `website_endpoint` so downstream modules and scripts can consume them without hard-coding values |
+|---|---|
+| `main.tf` | The four resource blocks: the bucket, its website configuration, its public access block and its bucket policy |
+| `variables.tf` | Three typed input variables, each with a description: the region and the value of the `Project` tag with defaults, and the bucket name without one |
+| `outputs.tf` | Two outputs: the bucket name and the website endpoint |
+| `provider.tf` | The AWS provider, its region, and the default tags every taggable resource receives |
+| `versions.tf` | The required Terraform version and the AWS provider constraint |
+| `.terraform.lock.hcl` | The exact provider version and its checksums, written by `terraform init` |
 
 ---
 
 ## Resource Architecture
 
-Website hosting and public readability require a precise creation order. The bucket must exist before any child resources are attached; the bucket policy must wait for the public access block to take effect before AWS will accept a public policy statement.
+```
+aws_s3_bucket.static_site
+        │
+        ├── aws_s3_bucket_website_configuration.static_site
+        │
+        └── aws_s3_bucket_public_access_block.static_site
+                    │  depends_on
+                    ▼
+            aws_s3_bucket_policy.static_site
+```
 
-```
-aws_s3_bucket  "static_site"
-        │
-        ├── aws_s3_bucket_website_configuration  "static_site"
-        │       └── References bucket.id (implicit dependency)
-        │
-        ├── aws_s3_bucket_public_access_block  "static_site"
-        │       └── References bucket.id (implicit dependency)
-        │
-        └── aws_s3_bucket_policy  "static_site"
-                ├── References bucket.id and bucket.arn (implicit dependency)
-                └── depends_on → aws_s3_bucket_public_access_block.static_site
-```
+The three settings each take their `bucket` argument from the bucket's `id`, so Terraform creates the bucket first. The policy also declares `depends_on` for the public access block, so it is created after it (`main.tf`; `docs/design-decisions.md`, decision 6).
 
 ### `aws_s3_bucket`
 
-The root storage resource. Its ID and ARN are referenced by all three child resources.
-
 | Attribute | Value |
-|-----------|-------|
-| Bucket name | `var.bucket_name` |
-| Tag: Name | `var.bucket_name` |
-| Tag: Environment | `var.environment` |
-| Tag: ManagedBy | `terraform` |
+|---|---|
+| `bucket` | `var.bucket_name`, no default |
+| `force_destroy` | Not set in `main.tf` |
+| `Name` tag | `var.bucket_name` |
 
 ### `aws_s3_bucket_website_configuration`
 
-Activates the S3 **website endpoint** (distinct from the REST API endpoint). The website endpoint maps directory-style paths to the index document and serves the error document for missing keys.
-
-| Setting | Value |
-|---------|-------|
-| Index document suffix | `index.html` |
-| Error document key | `error.html` |
+| Attribute | Value |
+|---|---|
+| `bucket` | The `id` of `aws_s3_bucket.static_site` |
+| `index_document`, `suffix` | `index.html` |
+| `error_document`, `key` | `error.html` |
+| Tags | None: the resource has no `tags` argument in `main.tf` |
 
 ### `aws_s3_bucket_public_access_block`
 
-AWS enables public access blocks by default on new buckets to prevent accidental data exposure. All four settings are disabled here to allow the public bucket policy to take effect.
-
-| Setting | Value |
-|---------|-------|
-| `block_public_acls` | `false` |
+| Attribute | Value |
+|---|---|
+| `bucket` | The `id` of `aws_s3_bucket.static_site` |
+| `block_public_acls` | `true` |
+| `ignore_public_acls` | `true` |
 | `block_public_policy` | `false` |
-| `ignore_public_acls` | `false` |
 | `restrict_public_buckets` | `false` |
 
 ### `aws_s3_bucket_policy`
 
-Grants unauthenticated `s3:GetObject` on all object keys under the bucket ARN. The `depends_on` ensures the public access block is fully applied before this policy is evaluated by AWS.
-
-| Statement attribute | Value |
-|--------------------|-------|
-| Sid | `PublicReadGetObject` |
-| Effect | `Allow` |
-| Principal | `*` |
-| Action | `s3:GetObject` |
-| Resource | `${aws_s3_bucket.static_site.arn}/*` |
+| Attribute | Value |
+|---|---|
+| `bucket` | The `id` of `aws_s3_bucket.static_site` |
+| `policy` | Built with `jsonencode`: version `2012-10-17`, one statement |
+| Statement `Sid` | `PublicReadGetObject` |
+| Statement effect | `Allow` |
+| Statement principal | `*` |
+| Statement action | `s3:GetObject` |
+| Statement resource | `arn:aws:s3:::${var.bucket_name}/*` |
+| `depends_on` | `aws_s3_bucket_public_access_block.static_site` |
 
 ---
 
 ## Data Flow
 
 ```
-Terraform CLI
-     │
-     │  terraform init / plan / apply
+terraform CLI
+     │  reads *.tf, variables and the lock file
      ▼
-AWS Provider (hashicorp/aws ~> 5.0)
+AWS provider (hashicorp/aws, region from var.aws_region, default tags)
+     │  calls the Amazon S3 API
+     ▼
+bucket ──► website configuration
+   │
+   └────► public access block ──► bucket policy
      │
-     ├── Creates  → aws_s3_bucket
-     ├── Creates  → aws_s3_bucket_website_configuration
-     ├── Creates  → aws_s3_bucket_public_access_block
-     └── Creates  → aws_s3_bucket_policy
-                          │
-                          ▼
-                 S3 bucket with website endpoint
-                 <bucket>.s3-website-<region>.amazonaws.com
-                          │
-                          ▼
-                 Outputs: bucket_name, website_endpoint
+     ▼
+terraform.tfstate (local)  ──►  outputs: bucket_name, website_endpoint
 ```
+
+Requests, as the policy and the public access block declare them:
+
+```
+anyone  ──► GET an object        ──► allowed by the statement of the bucket policy
+anyone  ──► PUT, DELETE or list  ──► no statement allows it
+a public ACL on an object        ──► ignored: ignore_public_acls is true
+```
+
+The website endpoint serves only publicly readable content and answers GET and HEAD on objects; the REST API endpoint of the bucket takes all operations ([Website endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteEndpoints.html)).
 
 ---
 
 ## Tagging Strategy
 
-Tags are applied at the bucket level in `main.tf`. Child resources (`website_configuration`, `public_access_block`, `bucket_policy`) are not independently taggable — they inherit bucket context.
+| Tag | Value | Where it comes from |
+|---|---|---|
+| `Project` | `var.project_name`, default `tier2-s3-static-site` | `default_tags` in `provider.tf` |
+| `Tier` | `tier2` | `default_tags` in `provider.tf` |
+| `ManagedBy` | `terraform` | `default_tags` in `provider.tf` |
+| `Name` | The name of the bucket | The bucket in `main.tf` |
 
-| Tag | Value |
-|-----|-------|
-| `Name` | `var.bucket_name` |
-| `Environment` | `var.environment` |
-| `ManagedBy` | `terraform` |
-
-Tags are used for cost allocation, resource grouping, and environment-scoped automation.
+The bucket carries all four. The website configuration, the public access block and the policy have no `tags` argument in `main.tf` and carry none.
 
 ---
 
 ## State Management
 
-Terraform state is currently stored locally (`terraform.tfstate`). For team or production use, migrate state to a remote backend (e.g., S3 + DynamoDB lock table) to prevent concurrent modification, enable state sharing across pipelines, and provide durability for the state file itself.
+The code declares no backend, so Terraform keeps state in `terraform.tfstate` in this folder. The repository's `.gitignore` excludes state files, saved plan files and variable files, and none is committed.
+
+Local state is enough for a single person working on a lab. It has no shared copy: two people cannot work on it safely, and a lost file means the bucket must be imported or removed by hand. For shared or long-lived use, configure a remote backend with locking and encryption before the first apply (`docs/design-decisions.md`, decision 10).
 
 ---
 
 ## Region
 
-All resources are deployed to `us-east-1` by default. The region is parameterised via `var.aws_region` and can be overridden at plan/apply time:
+The region is the variable `aws_region`, default `us-east-1`. It configures the provider, and the bucket is created in it. The Region is part of the website endpoint, which the evidence shows (`docs/evidence/s3-static-site-deployment-01.txt`, section 1, block OUTPUTS). The bucket name itself is not regional: it must be unique across all Regions of the partition ([General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)).
 
 ```bash
-terraform apply -var="aws_region=eu-west-1" -var="bucket_name=your-unique-bucket-name"
+terraform plan -var="bucket_name=<your-bucket-name>" -var="aws_region=us-west-2"
 ```
-
-Note: the website endpoint hostname includes the region (e.g., `s3-website-eu-west-1.amazonaws.com`), so the output value will differ from the default.
