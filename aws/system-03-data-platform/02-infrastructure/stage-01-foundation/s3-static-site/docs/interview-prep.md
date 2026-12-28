@@ -1,432 +1,329 @@
-# Interview Questions — S3 Static Site
+# Interview Questions: S3 Static Site
 
-DevOps-level interview questions covering the concepts demonstrated in this project. Questions are grouped by topic and progress from foundational to advanced.
+DevOps-level interview questions on Amazon S3 static website hosting, public access and bucket policies, built on this project's Terraform code and on what its deployment showed. Questions are grouped by topic and progress from foundational to advanced.
 
----
-
-## Terraform Core Concepts
-
-**Q1. What is the purpose of `terraform init` and what does it do under the hood?**
-
-`terraform init` initialises the working directory by downloading provider plugins defined in `versions.tf`, setting up the backend, and creating the `.terraform.lock.hcl` file. It must be run before any other Terraform command. The lock file pins exact provider binary checksums so that every subsequent `init` on any machine installs the identical provider version, preventing "works on my machine" issues caused by provider version drift.
+An answer about this project names what it rests on: a code file, a decision in `docs/design-decisions.md`, or a section of the evidence file `docs/evidence/s3-static-site-deployment-01.txt`. A statement about how AWS or Terraform behaves links the official page it comes from.
 
 ---
 
-**Q2. What is the difference between `terraform plan` and `terraform apply`?**
+## Foundational S3 Concepts
 
-`terraform plan` performs a dry run — it reads current state and queries the AWS API to compute what changes would be made, but makes no modifications. `terraform apply` executes those changes. Running `plan -out=tfplan` followed by `apply tfplan` guarantees that exactly what was reviewed gets applied, which is critical in CI/CD pipelines where a second `apply` without a saved plan could pick up changes made between the review and the apply step.
+**Q1. What is a general purpose bucket, and why can this project's bucket name not have a default?**
 
-**Terraform Workflow**
+A bucket is the container for objects in Amazon S3, and a general purpose bucket lives in a global namespace: its name must be unique across all AWS accounts in all Regions of a partition ([General purpose buckets overview](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingBucket.html), [General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)). A name written into public code could be created by one reader only. So `variables.tf` declares `bucket_name` with no default, and the caller gives the name (`docs/design-decisions.md`, decision 8).
+
+---
+
+**Q2. What does static website hosting add to a bucket?**
+
+A second way to reach it. With website hosting on, the bucket has a website endpoint beside its REST API endpoint. A request for the root of the site returns the index document, and an error returns an HTML document ([Website endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteEndpoints.html)). In `main.tf` this is the resource `aws_s3_bucket_website_configuration.static_site`, with the index document `index.html` and the error document `error.html`. The deployment read the configuration back with those two names (evidence section 2, block I1).
+
+---
+
+**Q3. How do the website endpoint and the REST API endpoint differ?**
+
+They serve different callers. The website endpoint is for browsers: public content, GET and HEAD only, HTTP only. The REST API endpoint is for programs with credentials and takes every operation ([Website endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteEndpoints.html)). The checks of this project use both on purpose: the two reads go to the website endpoint, and the two refusals to the REST API endpoint, so that a refusal comes from the bucket's permissions (`docs/setup-guide.md`, step 9).
+
+| | Website endpoint | REST API endpoint |
+|---|---|---|
+| Content | Only publicly readable content | Public and private content |
+| Requests | GET and HEAD on objects | All bucket and object operations |
+| A request for the root | The index document | A list of the object keys |
+| An error | An HTML document | An XML error response |
+| SSL | Not supported | Supported |
+| Evidence in this project | Section 3, blocks B1 and B2 | Section 3, blocks B3 and B4 |
+
+---
+
+**Q4. What does the website endpoint of this bucket look like, and where does the address come from?**
+
+It is built from the bucket name and the Region. AWS gives two forms, one with a dash and one with a dot before the Region ([Website endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteEndpoints.html)). Nobody builds it by hand here: `outputs.tf` returns the attribute `website_endpoint` of the website configuration. The deployment's output shows the dash form for `us-east-1`, without a scheme (evidence section 1, block OUTPUTS), which is why the setup guide puts `http://` in front of it (`docs/setup-guide.md`, step 9).
+
+---
+
+**Q5. What does this project cost while it exists?**
+
+A bucket is charged for storage and for requests ([Amazon S3 pricing](https://aws.amazon.com/s3/pricing/)). With two test objects of 71 bytes (evidence section 1, block FIXTURE) the amount is negligible; the rates and their source are in `docs/setup-guide.md`, step 11. The point an interviewer wants is the second one: in general the bucket owner is billed for requests answered with 200 or with a 4XX error, and for a website bucket also when the custom error document is returned ([Billing for Amazon S3 error responses](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ErrorCodeBilling.html)). This bucket answers anyone's reads, so a stranger's reads and 404s go on the owner's bill. The same page sets a limit: a request refused with `AccessDenied` (403) that comes from outside the owner's account or organization is not charged, so a stranger's refused writes and listings, the kind of request blocks B3 and B4 of evidence section 3 show, are not. That is a reason to destroy it in the same sitting.
+
+---
+
+## Static Website Hosting
+
+**Q6. What is an index document, and what happened at the root of this site?**
+
+The index document is the page Amazon S3 returns when a request goes to the root of the site or to a folder, and not to a specific page ([Configuring an index document](https://docs.aws.amazon.com/AmazonS3/latest/userguide/IndexDocumentSupport.html)). The name in the configuration and the name of the uploaded file must match exactly; it is case sensitive. In deployment-01 an anonymous GET of `/` returned status 200 and a body equal to the uploaded `index.html`, byte for byte (evidence section 3, block B1).
+
+**A Request for the Root of the Site**
 
 ```mermaid
 flowchart LR
-    A[terraform init] --> B[terraform plan]
-    B --> C{Review diff}
-    C -->|Approve| D[terraform apply]
-    C -->|Revise| E[Update config]
-    E --> B
-    D --> F[Infrastructure live]
-    F --> G[terraform destroy]
+    V[Visitor, no credentials] -->|GET / over HTTP| W[Website endpoint]
+    W --> C{Website configuration}
+    C -->|root or folder| I[index.html]
+    C -->|4XX error| E[error.html]
+    I --> P{Bucket policy allows s3:GetObject to everyone}
+    E --> P
+    P -->|yes| R[The object is returned]
 ```
 
 ---
 
-**Q3. What does `~> 5.0` mean in the AWS provider version constraint?**
+**Q7. What is the error document, and which status did a missing page return here?**
 
-The `~>` (pessimistic constraint) operator allows only patch and minor version upgrades within the specified minor version. `~> 5.0` permits `5.0.x`, `5.1.x`, `5.99.x`, but not `6.0.0`. This prevents breaking changes from a major version bump while still receiving bug fixes automatically without requiring a manual constraint update.
-
----
-
-**Q4. What is the `.terraform.lock.hcl` file and should it be committed to version control?**
-
-It records the exact provider versions and SHA-256 checksums selected by `terraform init`. **Yes, it should be committed.** Committing it ensures all developers and CI pipelines use the identical provider binary, preventing scenarios where a developer running `terraform plan` locally uses a different provider binary than the pipeline that runs `terraform apply`.
+The error document is a custom HTML page that Amazon S3 returns for errors of the 4XX class ([Configuring a custom error document](https://docs.aws.amazon.com/AmazonS3/latest/userguide/CustomErrorDocSupport.html)). In deployment-01 a GET of a key the bucket did not hold returned status 404 and a body equal to the uploaded `error.html` (evidence section 3, block B2). So the visitor saw the site's own page, and the status still said that the page does not exist.
 
 ---
 
-**Q5. What is Terraform state and why is it important?**
+**Q8. Before the deployment, could you say whether a missing key would give 403 or 404?**
 
-Terraform state (`terraform.tfstate`) maps your configuration resources to real-world infrastructure. Terraform uses it to determine what exists, what needs to change, and what should be destroyed. Without state, Terraform cannot track drift or perform incremental updates — it would attempt to recreate all resources on every apply.
+Not from the pages alone, and that is worth saying in an interview. The page on error documents lists 404 for a key that does not exist at the website endpoint ([Configuring a custom error document](https://docs.aws.amazon.com/AmazonS3/latest/userguide/CustomErrorDocSupport.html)). The API page for reading an object describes 403 when the object does not exist and the caller has no `s3:ListBucket` permission ([GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)), and the policy of this project gives the public no such permission (`main.tf`). The check was therefore written to accept either status and to record which one came. It was 404 (evidence section 3, block B2).
 
-**Terraform State and Drift Detection**
+---
+
+**Q9. Why is the site empty right after `terraform apply`?**
+
+Because the code declares infrastructure and no content. `main.tf` has no object resource (`docs/design-decisions.md`, decision 12). A request for the root would find no index document, which is one of the documented causes of a 404 at a website endpoint ([Configuring a custom error document](https://docs.aws.amazon.com/AmazonS3/latest/userguide/CustomErrorDocSupport.html)). The deployment uploaded two small test pages after the apply and listed the bucket to show that it held exactly those two (evidence section 1, block FIXTURE). They were removed again before the destroy (evidence section 4, block DESTROY).
+
+---
+
+**Q10. Can this site be reached over HTTPS?**
+
+No. Amazon S3 website endpoints do not support HTTPS ([Website endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteEndpoints.html)). The checks B1 and B2 name the scheme `http` in their request lines (evidence section 3, blocks B1 and B2). The same page names Amazon CloudFront in front of the bucket as the way to serve such a site over HTTPS. This project leaves that out on purpose and says so (`docs/design-decisions.md`, decision 12).
+
+---
+
+**Q11. What happens with folders, and with an address that has no trailing slash?**
+
+A bucket is flat, and a key such as `photos/index.html` only looks like a folder. For a request that ends in a slash, Amazon S3 returns the index document of that level. Without the slash it first looks for an object of that name, and if there is none but an index document exists below it, it answers with a 302 redirect to the address with the slash ([Configuring an index document](https://docs.aws.amazon.com/AmazonS3/latest/userguide/IndexDocumentSupport.html)). This project's fixture has no folders: its two keys are at the root (evidence section 1, block FIXTURE).
+
+---
+
+## Public Access and the Bucket Policy
+
+**Q12. What exactly makes this bucket public?**
+
+Three things together, and the design decisions name each one. A bucket policy with one statement allows `s3:GetObject` to the principal `*` on every object (`docs/design-decisions.md`, decision 2). Two settings of the public access block are off so that this policy can be stored and can take effect (decisions 3 and 4). All three are in `main.tf`. The deployment read back the statement (evidence section 2, block I2) and the settings (evidence section 2, block I3), and Amazon S3 itself reported the policy status as public (evidence section 2, block I4).
+
+---
+
+**Q13. What do the four Block Public Access settings do, and how does this project set them?**
+
+Two are about ACLs and two about policies ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). The project keeps the ACL pair on and turns the policy pair off, each in a line of `main.tf`.
+
+| Setting | When it is on | In this project | Evidence |
+|---|---|---|---|
+| `BlockPublicAcls` | Requests that carry a public ACL fail | true | Section 2, block I3 |
+| `IgnorePublicAcls` | Public ACLs on the bucket and its objects are ignored | true | Section 2, block I3 |
+| `BlockPublicPolicy` | A bucket policy that allows public access is rejected | false | Section 2, block I3 |
+| `RestrictPublicBuckets` | A bucket with a public policy is limited to AWS service principals and authorized users of the account | false | Section 2, block I3 |
+
+---
+
+**Q14. The AWS walkthrough for a website turns all four settings off. Why does this project turn off only two?**
+
+Because the site is opened by a policy and uses no ACL. The two ACL settings do nothing for a policy, so leaving them on costs nothing and means a public ACL set by mistake has no effect (`docs/design-decisions.md`, decision 5). The walkthrough does turn all four off ([Setting permissions for website access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteAccessPermissionsReqd.html)). The deployment showed that the site is served with the two on: the settings read back as two true and two false (evidence section 2, block I3), and the anonymous read of the index page succeeded (evidence section 3, block B1).
+
+**The One Way In for the Public**
 
 ```mermaid
 flowchart TD
-    CFG[HCL Configuration] --> PLAN[terraform plan]
-    STATE[terraform.tfstate\ncurrent state] --> PLAN
-    AWS[AWS API\nlive state] --> PLAN
-    PLAN --> DIFF{Drift detected?}
-    DIFF -->|Yes| APPLY[terraform apply]
-    DIFF -->|No| NOOP[No changes needed]
-    APPLY --> STATE
-    APPLY --> AWS
+    A[Anonymous request] --> B{Through an ACL?}
+    B -->|yes| X[Ignored: IgnorePublicAcls is true]
+    B -->|no| C{Bucket policy statement}
+    C -->|s3:GetObject on an object| Y[Allowed]
+    C -->|any other action| Z[Denied: no statement allows it]
 ```
 
 ---
 
-**Q6. Why is it recommended to use a remote backend for Terraform state in a team environment?**
+**Q15. Block Public Access exists for the bucket and for the account. Which one wins?**
 
-A local state file cannot be shared, provides no locking (allowing two engineers to apply simultaneously and corrupt state), and is lost if the machine is destroyed. A remote backend — such as S3 + DynamoDB — solves all three: state is centralised, DynamoDB provides distributed locking, and S3 provides durability and versioning for the state file itself. For S3-based infrastructure specifically, storing state in S3 also means the same AWS account manages both the infrastructure and the state backend, simplifying IAM scoping.
-
----
-
-**Q7. What is `terraform destroy` used for?**
-
-`terraform destroy` tears down all resources managed by the configuration. It generates a destruction plan and requires confirmation before proceeding. Used to clean up demo environments and avoid ongoing cloud costs. For S3 specifically, destroy will fail if the bucket is non-empty — objects must be removed first with `aws s3 rm --recursive` before Terraform can delete the bucket itself.
+The stricter one. Amazon S3 applies the most restrictive combination of the settings of the bucket and of the account ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). This code sets the bucket's settings only. In an account whose own `BlockPublicPolicy` is on, the apply of the policy would be rejected whatever `main.tf` says, and with `RestrictPublicBuckets` on, visitors would be refused. Both cases are in section 4 of `docs/troubleshooting.md`.
 
 ---
 
-**Q8. What is `terraform output` used for?**
+**Q16. How does Amazon S3 decide that a bucket policy is public?**
 
-It reads and displays the values declared in `outputs.tf` from the current state file. Outputs allow downstream Terraform modules, CI/CD pipelines, or application configuration scripts to consume infrastructure values (such as the website endpoint) without hard-coding them. In this module, `website_endpoint` is consumed by deployment scripts that upload assets and then run smoke tests against the live URL.
-
----
-
-## S3 Fundamentals
-
-**Q9. What is Amazon S3 and what distinguishes object storage from block storage?**
-
-S3 is **object storage**: files are stored as flat objects (data + metadata + a unique key) inside buckets. Unlike block storage (EBS), S3 has no file system — objects are retrieved by key using an HTTP-based API. Object storage is optimised for durability (11 nines), elastic scale, and cheap retrieval at internet scale. It is not suitable for workloads requiring low-latency byte-level random access (databases, OS volumes). For static websites, S3 holds HTML, CSS, JS, and image objects and serves them via its website endpoint.
+It starts from the assumption that the policy is public and then looks for what would make it not public: access granted only to fixed values, such as a named AWS principal, a fixed address range or fixed values of certain condition keys ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). The statement in `main.tf` has the principal `*` and no condition, so nothing narrows it. The deployment asked Amazon S3 directly, and the answer was `true` (evidence section 2, block I4).
 
 ---
 
-**Q10. What is the difference between the S3 REST API endpoint and the website endpoint?**
+**Q17. Visitors can read. How do you know they cannot write or list?**
 
-| Feature | REST API endpoint | Website endpoint |
-|---------|------------------|-----------------|
-| Hostname format | `bucket.s3.amazonaws.com` | `bucket.s3-website-region.amazonaws.com` |
-| Authentication | Signed requests (SigV4) or bucket policy | Bucket policy (anonymous reads OK) |
-| Root path (`/`) | Returns bucket XML listing (if allowed) | Serves `index.html` |
-| Error handling | S3 XML error response | Serves `error.html` |
-| HTTPS | Yes | No — HTTP only from S3 directly |
-| Use case | SDK/CLI object operations | Browser-served static sites |
-
-For a static website, you must use the **website endpoint** to get the `index.html` default document behaviour. A direct REST URL to `/` returns an XML listing or an `AccessDenied` error.
+By asking as a visitor. The policy allows one action, `s3:GetObject`, which AWS advises for a website so that visitors can neither list the bucket nor add content ([Access control in Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-management.html)). Reading the policy is not proof, so the deployment sent two requests with no credentials to the REST API endpoint: a PUT of an object and a GET of the bucket's root, which is a listing. Each came back with status 403 and the error code `AccessDenied` (evidence section 3, blocks B3 and B4). `AccessDenied` is the documented code for a 403 ([Error](https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html)).
 
 ---
 
-**Q11. What does "globally unique bucket name" mean, and how does it affect module design?**
+**Q18. The policy's resource is an ARN. Why does it show no account ID, and why is it written by hand?**
 
-S3 bucket names share a **global namespace** across all AWS accounts and all regions. If `acme-corp-assets` is already owned by any account anywhere in the world, no other account can create a bucket with that name. This constraint drives naming conventions: include an account ID, organisation prefix, environment slug, or random suffix. For this module, it is why `bucket_name` has no default — a hardcoded default would collide on the second apply in any account other than the one that first created it.
-
----
-
-**Q12. What are S3 storage classes and which is appropriate for a static website?**
-
-| Storage class | Retrieval latency | Use case |
-|---------------|------------------|----------|
-| Standard | Milliseconds | Frequently accessed data — static sites, active datasets |
-| Standard-IA | Milliseconds | Infrequently accessed but requires rapid retrieval |
-| One Zone-IA | Milliseconds | Non-critical, infrequently accessed, single AZ |
-| Glacier Instant | Milliseconds | Archive with millisecond retrieval |
-| Glacier Flexible | Minutes–hours | Long-term archive |
-| Intelligent-Tiering | Milliseconds | Variable access patterns, auto-tiering |
-
-For a static website, **S3 Standard** is correct — objects are served on every HTTP request and must be retrieved with millisecond latency. Glacier and IA classes are unsuitable because retrieval fees and latency make them expensive and slow for frequently served assets.
-
----
-
-## S3 Static Website Hosting — Service Specific
-
-**Q13. Why are four separate Terraform resources required for a public static site?**
-
-AWS separates these concerns at the API level, and the AWS provider mirrors that separation:
-
-- `aws_s3_bucket` — creates the bucket (storage container).
-- `aws_s3_bucket_website_configuration` — activates the website endpoint and defines the index/error documents; without this, requests to `/` return an XML listing rather than `index.html`.
-- `aws_s3_bucket_public_access_block` — controls four independent flags that AWS uses to prevent accidental public exposure; all four must be `false` for a public policy to take effect.
-- `aws_s3_bucket_policy` — the actual policy statement that grants `s3:GetObject` to anonymous callers; without this, objects are private even if the public access block is disabled.
-
-All four must be correctly configured. Missing any one of them results in a bucket that is either not serving web content or not publicly readable.
-
-**Resource dependency graph**
-
-```mermaid
-graph TD
-    B[aws_s3_bucket.static_site]
-    B --> W[aws_s3_bucket_website_configuration]
-    B --> P[aws_s3_bucket_public_access_block]
-    B --> BP[aws_s3_bucket_policy]
-    P -->|depends_on| BP
-```
-
----
-
-**Q14. Why must the public access block be disabled before the bucket policy can be applied?**
-
-AWS introduced Block Public Access in 2018 as a safety mechanism to prevent accidental data exposure at both the account and bucket level. When `block_public_policy` or `restrict_public_buckets` are `true`, AWS rejects any `PutBucketPolicy` call that would result in a publicly accessible policy — even if the policy is intentional. The module sets all four block settings to `false` at the bucket level so the `GetObject` for `Principal: "*"` policy is accepted. The `depends_on` in `aws_s3_bucket_policy` ensures this block resource is fully applied before the policy is attached, preventing intermittent `AccessDenied` errors during apply.
-
----
-
-**Q15. What is the purpose of `depends_on` between the bucket policy and the public access block?**
-
-Terraform builds its dependency graph from resource attribute references. Both `aws_s3_bucket_public_access_block` and `aws_s3_bucket_policy` reference `aws_s3_bucket.static_site.id`, but there is no direct attribute reference between the two child resources. Without an explicit dependency, Terraform may schedule them in parallel or apply the policy before the public access block is fully propagated. The `depends_on` forces the block settings to complete before the policy is evaluated, making applies reliable regardless of API propagation timing.
-
----
-
-**Q16. How do `index_document` and `error_document` work in S3 website hosting?**
-
-`index_document.suffix` (`index.html`) is appended to requests that target a "directory" path — for example a request to `/` serves `/index.html`, and a request to `/docs/` serves `/docs/index.html`. `error_document.key` (`error.html`) is returned by the website endpoint for HTTP errors such as missing keys (`404`). For single-page applications with client-side routing, this default behaviour is limited — an SPA typically needs all 404s rewritten to `index.html`, which requires CloudFront custom error responses rather than the S3 website endpoint alone.
-
----
-
-**Q17. What costs does an S3 static website incur?**
-
-| Cost type | Notes |
-|-----------|-------|
-| Storage | $0.023/GB-month (Standard, `us-east-1`) — linear with object size |
-| PUT/COPY/POST requests | $0.005 per 1,000 requests — charged during uploads |
-| GET requests | $0.0004 per 1,000 requests — charged on every web page view |
-| Data transfer out | $0.09/GB to internet — often dominant at high traffic |
-| Data transfer to CloudFront | $0 — no charge from S3 to CloudFront |
-
-For a small demo site with an empty or tiny bucket, monthly cost is negligible. At production traffic levels, CloudFront is strongly recommended: it caches objects at edge locations, drastically reducing the number of GET requests that reach S3 and eliminating data transfer charges from S3 to CloudFront.
+The ARN of an object is built from the partition, the bucket name and the key, and holds no account number and no Region ([Actions, resources, and condition keys for Amazon S3](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html)). `main.tf` writes it from the variable `bucket_name` and not from the bucket resource's `arn` attribute, so that every value of the policy is known when the plan is made (`docs/design-decisions.md`, decision 7). The policy read back from AWS carries the resource in that form (evidence section 2, block I2).
 
 ---
 
 ## Terraform Patterns
 
-**Q18. What is the benefit of separating `versions.tf`, `provider.tf`, `variables.tf`, `main.tf`, and `outputs.tf`?**
+**Q19. How is the configuration split across files?**
 
-Separation of concerns — each file has a single, well-known responsibility. It mirrors community conventions, making the project immediately familiar to any Terraform practitioner. In code review, split files produce cleaner pull request diffs: a change to provider constraints appears only in `versions.tf` rather than mixed with resource definitions. For this module, future additions (CloudFront, Route 53) would be added to their own files rather than growing `main.tf` further.
+By purpose, with one file per kind of declaration (`docs/architecture.md`, Terraform File Responsibilities).
 
----
-
-**Q19. How does Terraform determine the order in which the four S3 resources are created?**
-
-Terraform builds a directed acyclic graph (DAG) from resource attribute references and explicit `depends_on` declarations:
-
-- **Implicit**: `aws_s3_bucket_website_configuration`, `aws_s3_bucket_public_access_block`, and `aws_s3_bucket_policy` all reference `aws_s3_bucket.static_site.id`, so the bucket must be created first.
-- **Explicit**: `aws_s3_bucket_policy` declares `depends_on = [aws_s3_bucket_public_access_block.static_site]` because there is no direct attribute reference between these two, but the API requires the block settings to be applied before the policy.
-
-The resulting creation order is: bucket → (website_configuration and public_access_block in parallel) → bucket_policy.
+| File | Holds |
+|---|---|
+| `main.tf` | The bucket and its three settings |
+| `variables.tf` | Three variables, one of them required |
+| `outputs.tf` | The bucket name and the website endpoint |
+| `provider.tf` | The provider, its region and the default tags |
+| `versions.tf` | The Terraform and provider constraints |
 
 ---
 
-**Q20. Why is `jsonencode` used for the bucket policy instead of a heredoc string?**
+**Q20. In what order does Terraform create the four resources, and where does it need help?**
 
-`jsonencode` converts a native HCL expression (maps, lists, strings) to a JSON string. It eliminates escape sequence issues that arise with heredoc JSON — in HCL, embedded JSON requires escaping quotes (`\"`) and is difficult to maintain. With `jsonencode`, the policy structure is written as HCL values, IDE syntax highlighting works correctly, and Terraform can include dynamic references like `aws_s3_bucket.static_site.arn` directly inside the expression without string interpolation complexity.
+The three settings each take their `bucket` argument from the bucket's `id` in `main.tf`, so Terraform sees that the bucket comes first. It cannot see that the policy must wait for the public access block, because the policy uses no attribute of it. `depends_on` is the meta-argument for a dependency Terraform cannot infer ([depends_on reference](https://developer.hashicorp.com/terraform/language/meta-arguments/depends_on)), and the policy declares it (`docs/design-decisions.md`, decision 6).
+
+**Dependencies in `main.tf`**
+
+```mermaid
+flowchart TD
+    B[aws_s3_bucket.static_site] --> W[aws_s3_bucket_website_configuration.static_site]
+    B --> A[aws_s3_bucket_public_access_block.static_site]
+    B --> P[aws_s3_bucket_policy.static_site]
+    A -->|depends_on| P
+```
 
 ---
 
-**Q21. What are Terraform output values used for in this module?**
+**Q21. What would go wrong without that `depends_on`?**
 
-Outputs expose resource attributes after apply — here `bucket_name` and `website_endpoint`. They serve multiple purposes:
-
-1. Human inspection via `terraform output`
-2. Consumed by parent modules via `module.<name>.<output>` for module composition
-3. Read by CI/CD pipeline steps — for example a deployment step that runs `aws s3 sync` can read the bucket name from `terraform output -raw bucket_name` without hard-coding it
-4. Queried programmatically with `terraform output -json` for automation and smoke testing scripts that verify the website endpoint is responding
+Terraform would see no dependency between the policy and the public access block, so nothing would make it finish the one before it works on the other; that is what `depends_on` adds ([depends_on reference](https://developer.hashicorp.com/terraform/language/meta-arguments/depends_on)). If the policy arrived while `BlockPublicPolicy` was still on, Amazon S3 would reject it, since that setting rejects a bucket policy that allows public access ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)), and all four settings are on for a new bucket by default ([Getting started with Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/GetStartedWithS3.html)). In deployment-01 the apply created all four resources without an error (evidence section 1, block APPLY). The evidence does not record the order, so the order rests on the code and on the linked pages.
 
 ---
 
-**Q22. What is a `terraform.tfvars` file and how is it used?**
+**Q22. `bucket_name` has no default. What does Terraform do when no value is given?**
 
-`terraform.tfvars` is an automatically loaded variable definition file. It provides values for variables declared in `variables.tf` without requiring CLI `-var` flags. For this module, it is the practical way to set `bucket_name` once rather than passing `-var` on every command. For multi-environment workflows, separate files such as `dev.tfvars` and `prod.tfvars` are passed explicitly with `-var-file=prod.tfvars`, keeping environment-specific values separate from the variable schema definition.
+It asks. When a variable has no default and no value is given, Terraform prompts for one before it generates a plan ([Use input variables to add module arguments](https://developer.hashicorp.com/terraform/language/values/variables)). In automation the prompt is turned off with `-input=false` ([terraform plan command](https://developer.hashicorp.com/terraform/cli/commands/plan)), and then the value has to come from the command line, a variable file or the environment. The destroy of deployment-01 shows the name passed with `-var` (evidence section 4, block DESTROY).
+
+---
+
+**Q23. The apply command of the deployment has no `-var`. Why did it not need the bucket name?**
+
+Because it applied a saved plan. A plan saved with `-out` holds the plan options, the input variables among them, and can be passed to `terraform apply` later ([terraform plan command](https://developer.hashicorp.com/terraform/cli/commands/plan)). The name was given once, when the plan was made. The evidence shows the apply command with the plan file and no variable (evidence section 1, block APPLY). The destroy is different: `terraform destroy` does not accept a plan file and plans for itself ([terraform destroy command](https://developer.hashicorp.com/terraform/cli/commands/destroy)), so it was given the name again (evidence section 4, block DESTROY).
+
+**One Reviewed Plan, Applied as It Is**
+
+```mermaid
+flowchart LR
+    A[terraform plan with -var and -out] --> B[Plan file: 4 to add, with the bucket name]
+    B --> C[Review: the public statement and the four settings]
+    C --> D[terraform apply of the plan file, no -var]
+    D --> E[Checks, then the two objects removed]
+    E --> F[terraform destroy with -var]
+```
+
+---
+
+**Q24. Why is a saved plan treated like a secret here?**
+
+Because of what it holds. The plan file contains the full configuration, the values of the planned changes and the plan options, and sensitive data is stored in it in clear text even where the terminal hides it ([terraform plan command](https://developer.hashicorp.com/terraform/cli/commands/plan)). This project's plan holds nothing secret, only a bucket name and a public policy, but the habit is the point: the repository ignores `*.tfplan`, and the plan file is never committed (`docs/setup-guide.md`, step 5).
+
+---
+
+**Q25. What do `versions.tf` and the lock file each do?**
+
+`versions.tf` sets the limits: Terraform `>= 1.5.0` and the AWS provider `~> 5.0`. The lock file records the provider version that was selected, with checksums, so that the next `terraform init` makes the same selection ([Dependency Lock File](https://developer.hashicorp.com/terraform/language/files/dependency-lock)). The constraint says what is allowed, the lock file says what is used (`docs/design-decisions.md`, decision 11). Deployment-01 ran with Terraform 1.14.6 and provider 5.100.0 (evidence section 1, block VERSIONS).
+
+---
+
+**Q26. How are tags applied, and what did the deployed bucket carry?**
+
+Three tags come from `default_tags` in `provider.tf`: `Project`, `Tier` and `ManagedBy`. The bucket adds its own `Name` in `main.tf`. A tag set on a resource overrides a default tag of the same name ([Configure default tags for AWS resources](https://developer.hashicorp.com/terraform/tutorials/aws/aws-default-tags)). The bucket carried exactly those four (evidence section 2, block I5). The other three resources have no `tags` argument in `main.tf`, which matters for the cleanup: a search by tag finds the bucket and nothing else (`docs/design-decisions.md`, decision 9).
 
 ---
 
 ## Security
 
-**Q23. What are the security risks of `Principal: "*"` in a bucket policy?**
+**Q27. What are the risks of a public bucket, and how does this project limit them?**
 
-`Principal: "*"` grants access to any identity — authenticated or not — anywhere on the internet. For a static website serving public HTML and assets, this is intentional. The risks arise from operational errors:
-
-- A developer accidentally uploads a file containing secrets (database credentials, API keys, private data) to a publicly readable bucket — it is immediately world-readable.
-- If `s3:ListBucket` is also granted (not in this module, but a common mistake), attackers can enumerate all object keys, discovering unlinked or sensitive files.
-- Objects named predictably (e.g., `backup.sql`, `export.csv`) are trivially discovered by scanners.
-
-**Mitigations:** Restrict `s3:PutObject` to a dedicated deployment IAM role; never store sensitive data in a public bucket; separate public web assets from all other data.
+Anyone who knows or guesses a key can read that object, so nothing private may ever be stored there, and the owner pays for the reads of strangers, their 404s included; requests refused with `AccessDenied` (403) from outside the owner's account or organization are not charged ([Billing for Amazon S3 error responses](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ErrorCodeBilling.html)). The project limits the exposure in four ways: the policy allows reading objects and nothing else (`docs/design-decisions.md`, decision 2); the two ACL settings stay on, so the policy is the only way in (decision 5); the test objects hold one line of plain text each (evidence section 1, block FIXTURE); and the bucket was destroyed in the same sitting (evidence section 4, blocks DESTROY and CLEANUP).
 
 ---
 
-**Q24. How does Block Public Access work at account vs bucket level?**
+**Q28. Is the content encrypted, at rest and in transit?**
 
-AWS provides public access blocking at three levels:
-
-| Level | Scope | Override |
-|-------|-------|---------|
-| AWS Organizations | All accounts in the org | Requires SCP modification by org admin |
-| Account | All buckets in the account | Requires account-level BPA change by admin |
-| Bucket | Individual bucket | Controlled in `aws_s3_bucket_public_access_block` |
-
-Bucket-level settings (as in this module) can be overridden by account-level or org-level settings — they cannot make a bucket more public than the higher-level setting allows. If an account has BPA enabled at account level, this module's bucket will still be private even after `terraform apply`, which causes a `403` on the website URL without any Terraform error.
+At rest, yes, without any line of code. Amazon S3 applies server-side encryption with S3 managed keys as the base level of encryption for every bucket, and all new objects are encrypted automatically ([Configuring default encryption](https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-bucket-encryption.html)). Each upload of the deployment answered `AES256` (evidence section 1, block FIXTURE). In transit, no: the website endpoint is HTTP only ([Website endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteEndpoints.html)). For public pages encryption at rest protects little, since the policy hands the content to anyone; the gap that matters is the missing HTTPS (`docs/design-decisions.md`, decision 12).
 
 ---
 
-**Q25. What is the difference between S3 bucket policies and S3 ACLs?**
+**Q29. How would you serve the same site without a public bucket?**
 
-| Feature | Bucket policy | ACL |
-|---------|--------------|-----|
-| Format | JSON IAM policy | Predefined grants (canned) |
-| Granularity | Full IAM conditions, actions, principals | Fixed grant types only |
-| Cross-account | Yes — reference any principal ARN | Limited |
-| AWS recommendation | Current standard | Legacy — AWS recommends disabling ACLs |
-| Object vs bucket | Can apply to both | Can apply to both |
+Keep the bucket private and put Amazon CloudFront in front of it with origin access control. AWS names this as the way to host a static website with all four Block Public Access settings on ([Tutorial: Configuring a static website on Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/HostingWebsiteOnS3Setup.html)). In this code that means: the two policy settings go back to true, the statement for everyone is replaced by one for the distribution, and the `depends_on` goes with it (`docs/design-decisions.md`, decisions 2, 3, 4 and 6).
 
-ACLs are a legacy mechanism from S3's earliest design. AWS recommends disabling ACLs entirely (Object Ownership: Bucket owner enforced) and using bucket policies exclusively for access control. This module uses a bucket policy — the correct modern pattern.
+**Today and the Production Shape**
 
----
-
-**Q26. How would you enforce encryption at rest on this bucket in production?**
-
-Add `aws_s3_bucket_server_side_encryption_configuration` with SSE-S3 (free, AWS-managed) or SSE-KMS (additional cost, customer-managed key with audit trail):
-
-```hcl
-resource "aws_s3_bucket_server_side_encryption_configuration" "static_site" {
-  bucket = aws_s3_bucket.static_site.id
-
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"  # SSE-S3
-    }
-  }
-}
+```mermaid
+flowchart LR
+    subgraph Today
+        V1[Visitor] -->|HTTP| W[S3 website endpoint] --> B1[Public bucket]
+    end
+    subgraph Production
+        V2[Visitor] -->|HTTPS| CF[CloudFront distribution] -->|origin access control| B2[Private bucket]
+    end
 ```
 
-For a public static website, encryption at rest protects data at the storage layer (important for compliance), but does not affect how browsers retrieve objects — the encryption and decryption happens transparently on the S3 service side.
-
 ---
 
-**Q27. What logging and auditing would you add around a static site bucket in production?**
+**Q30. How do you keep sensitive values out of a public repository in a project like this?**
 
-- **S3 server access logging**: captures every HTTP request to the bucket. Requires a separate logging bucket to avoid log recursion. Enabled via `aws_s3_bucket_logging`.
-- **AWS CloudTrail data events**: captures `GetObject`, `PutObject`, `DeleteObject` API calls. Useful for security investigation but adds cost — enable selectively on high-value buckets.
-- **CloudWatch metrics via CloudFront**: if CloudFront is in front, request count, error rate, and origin latency metrics are available by default.
-- **S3 Storage Lens**: account-wide storage analytics including request metrics, data protection status, and cost efficiency recommendations.
+By never writing them down. The state file holds the bucket's attributes and the policy in plain text and stays out of git, as do saved plans and variable files (`docs/architecture.md`, State Management). The evidence file masks the account ID as a placeholder, and this deployment's output held none to mask, because the ARN of a bucket carries no account number (evidence section 2, block I2). The bucket name is shown on purpose: it is public the moment the site is (`docs/setup-guide.md`, the introduction).
 
 ---
 
 ## Production Readiness
 
-**Q28. What would you change to make this module production-ready?**
+**Q31. This project keeps state locally. Why, and what is the production answer?**
 
-- **HTTPS and custom domain**: add CloudFront with OAC and an ACM certificate; keep the bucket private (all BPA settings `true`); add a Route 53 A/AAAA alias to the distribution.
-- **Private bucket**: remove public access block relaxation and the `Principal: "*"` policy; CloudFront OAC issues signed S3 requests instead.
-- **Encryption**: add default bucket encryption (SSE-S3 or SSE-KMS).
-- **Versioning**: enable `aws_s3_bucket_versioning` to retain previous object versions for rollback.
-- **Access logging**: enable S3 server access logging to a dedicated log bucket.
-- **Remote state**: migrate `terraform.tfstate` to an S3 backend with DynamoDB locking.
-- **Least-privilege IAM for deployers**: scope the CI/CD role to `s3:PutObject` and `s3:DeleteObject` on the specific bucket ARN only, not all S3 operations.
+Locally because one person applies and destroys it in one sitting, and a remote backend needs resources that must exist first (`docs/design-decisions.md`, decision 10). The local backend locks the state with system APIs, which protects one machine and not a team ([Backend Type: local](https://developer.hashicorp.com/terraform/language/backend/local)). For shared use the answer is a remote backend with locking and encryption at rest, and access to the state limited to the people and pipelines that run Terraform.
 
 ---
 
-**Q29. How would you add HTTPS and a custom domain to this module?**
+**Q32. How would you run this for dev, staging and production?**
 
-The pattern requires three additional services: CloudFront, ACM, and Route 53.
-
-```mermaid
-flowchart LR
-    DNS[Route 53\nA alias record] --> CF[CloudFront distribution\nACM certificate]
-    CF -->|OAC — signed requests| S3[S3 bucket\nprivate]
-```
-
-In Terraform:
-1. `aws_acm_certificate` + `aws_acm_certificate_validation` in `us-east-1` (CloudFront requires ACM certs in us-east-1 regardless of bucket region).
-2. `aws_cloudfront_distribution` with an S3 origin, `aws_cloudfront_origin_access_control`, and the ACM certificate ARN.
-3. `aws_route53_record` with an `alias` block pointing to the CloudFront distribution domain.
-4. Remove public bucket access and replace the bucket policy with one that grants `s3:GetObject` only to the CloudFront OAC principal.
+One configuration, one state per environment, and a bucket name built from a prefix and the environment, so that the caller passes one short value (`docs/design-decisions.md`, decision 8). The value of the `Project` tag is already a variable, `project_name` in `variables.tf`. The names must still be unique across all accounts ([General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)), so a prefix that belongs to the organization is part of the design, not a detail.
 
 ---
 
-**Q30. How would you manage multiple environments (dev, staging, prod) with this configuration?**
+**Q33. What would you add before real visitors use the site?**
 
-Two common approaches:
-
-1. **Separate `tfvars` files with separate state paths**: one configuration with `dev.tfvars`, `staging.tfvars`, `prod.tfvars`. Each contains a unique `bucket_name` and `environment`. Each initialises against a separate S3 backend path. This is explicit and easy to audit.
-
-2. **Terraform workspaces**: `terraform workspace new dev` creates an isolated state namespace. The `bucket_name` variable is set per workspace using workspace-conditional locals. Workspaces work well when environments are structurally identical.
-
-For production platforms, separate `tfvars` files and separate S3 backend paths per environment provide clearer isolation and a safer blast radius than workspaces — changing `prod.tfvars` cannot accidentally affect `dev` state.
-
----
-
-**Q31. How would you convert this configuration into a reusable Terraform module?**
-
-Extract the resources into a `modules/s3-static-site/` directory, expose input variables for the bucket name, environment, index document, error document, tags, and an optional CloudFront flag. Output the bucket ARN, bucket name, and website endpoint (or CloudFront domain). Callers instantiate the module with:
-
-```hcl
-module "marketing_site" {
-  source      = "../../modules/s3-static-site"
-  bucket_name = "acme-marketing-${var.environment}"
-  environment = var.environment
-  tags        = { Owner = "marketing-team" }
-}
-```
-
-This enforces consistent bucket configuration across all static sites in the platform without duplicating resource definitions.
+In the order of `docs/design-decisions.md`, decision 12: CloudFront with origin access control in front of a private bucket, which also brings HTTPS and a custom domain; the two policy settings of the public access block back to true; and access logging. Versioning is a further option, at the price that all object versions must be deleted before the bucket can be ([Deleting a general purpose bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/delete-bucket.html)). None of these is in `main.tf` today.
 
 ---
 
 ## DevOps and Platform Engineering
 
-**Q32. How would you integrate S3 static site provisioning into a CI/CD pipeline?**
+**Q34. "The apply succeeded" and "it works" are different claims. How did you separate them here?**
 
-A typical infrastructure pipeline:
+By three kinds of evidence. The apply shows that four resources were created (evidence section 1, block APPLY). The inspections show that each is configured as the code says: the website configuration, the policy, the four settings, the public status and the tags (evidence section 2, blocks I1 to I5). The behavior checks show what a visitor meets: two reads that succeed and two attempts that are refused (evidence section 3, blocks B1 to B4). Only the third kind answers "does it work", and only its second half answers "is it safe enough".
 
-1. **PR trigger**: `terraform fmt -check` and `terraform validate` on every pull request.
-2. **Plan stage**: `terraform plan -out=tfplan -var-file=env/dev.tfvars` — output saved as a pipeline artefact.
-3. **Approval gate**: mandatory human approval before apply on staging or production environments.
-4. **Apply stage**: `terraform apply tfplan` — exactly what was reviewed is applied.
-5. **Post-apply**: `terraform output -raw website_endpoint` captured and passed to the asset deployment stage.
-
-```mermaid
-flowchart TD
-    PR[Pull Request] --> FMT[terraform fmt -check]
-    FMT --> VAL[terraform validate]
-    VAL --> PLAN[terraform plan -out=tfplan\nartefact saved]
-    PLAN --> GATE[Approval gate\nhuman review or Sentinel/OPA]
-    GATE -->|Approved| APPLY[terraform apply tfplan]
-    GATE -->|Rejected| FAIL[Pipeline blocked]
-    APPLY --> OUT[terraform output -raw website_endpoint\npassed to asset deploy stage]
-```
+| Claim | Proven by | Evidence |
+|---|---|---|
+| It was created | The apply summary and the state list | Section 1, block APPLY |
+| It is configured as written | Five reads of the bucket's settings | Section 2, blocks I1 to I5 |
+| Visitors can read the site | Two anonymous reads | Section 3, blocks B1 and B2 |
+| Visitors can do nothing else | Two anonymous attempts, refused | Section 3, blocks B3 and B4 |
 
 ---
 
-**Q33. How do you safely deploy static assets to the bucket after infrastructure is provisioned?**
+**Q35. The destroy of a bucket fails when it holds objects. How did this project handle that?**
 
-Use `aws s3 sync` with `--delete` only when a full mirror is intended, and set `Cache-Control` headers for browser and CDN caching:
-
-```bash
-BUCKET=$(terraform output -raw bucket_name)
-
-aws s3 sync ./dist/ s3://${BUCKET}/ \
-  --delete \
-  --cache-control "max-age=86400" \
-  --exclude "index.html" \
-  --include "*"
-
-# Upload index.html last with no-cache to ensure users always get the latest
-aws s3 cp ./dist/index.html s3://${BUCKET}/index.html \
-  --cache-control "no-cache, no-store, must-revalidate"
-```
-
-If CloudFront is in front, invalidate the distribution after upload to clear edge caches:
-```bash
-aws cloudfront create-invalidation \
-  --distribution-id $CF_DIST_ID \
-  --paths "/*"
-```
+A bucket can be deleted only when it is empty ([Deleting a general purpose bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/delete-bucket.html)), and `main.tf` sets no `force_destroy`, so Terraform never removes content by itself (`docs/design-decisions.md`, decision 12). In deployment-01 the versioning status was read first, exactly the two test keys were deleted, the whole bucket was read again and found empty, with no version and no delete marker, and only then did the destroy remove the four resources (evidence section 4, block DESTROY). Deleting two named keys and stopping on anything else is slower than emptying a bucket, and it cannot delete something nobody meant to delete.
 
 ---
 
-**Q34. What monitoring would you add around an S3 static site post-deployment?**
+**Q36. How do you know the destroy really removed everything?**
 
-- **S3 CloudWatch metrics** (requires enabling request metrics on the bucket): total request count, 4xx and 5xx error rates, bytes downloaded. Set CloudWatch Alarms on error rate thresholds.
-- **Availability check**: a synthetic monitor (CloudWatch Synthetics canary or an external uptime monitor) that fetches the website endpoint and verifies `200 OK` and expected content.
-- **CloudFront metrics** (if applicable): cache hit ratio, origin request count, error rate — available out of the box via the CloudFront console.
-- **S3 server access logs**: shipped to a log bucket and optionally to CloudWatch Logs Insights for ad-hoc query on request patterns.
+Not from the destroy's own summary. After it, the state was read back and listed no resource, and the list of addresses before the destroy equalled the list after the apply (evidence section 4, block DESTROY). Then the account was asked directly: the bucket was absent, and no bucket of the account carried the project's tag (evidence section 4, block CLEANUP). The last point of a bucket's cleanup is not technical: the name is free again, and another account can create it and receive requests meant for the old one ([Deleting a general purpose bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/delete-bucket.html)).
 
 ---
 
-**Q35. What is configuration drift for S3 and how does Terraform detect and correct it?**
+**Q37. How would you put a change to this site's infrastructure into a pipeline?**
 
-Drift occurs when the actual state of a resource in AWS diverges from what is recorded in Terraform state — typically caused by manual console edits. Common S3 drift scenarios: someone disables website hosting, adds a new lifecycle rule, tightens the bucket policy, or re-enables a public access block setting. `terraform plan` detects drift by refreshing state against the live AWS API and comparing against the desired configuration. Running `terraform apply` corrects drift by re-applying the configuration. For automated drift detection, run `terraform plan` on a schedule in CI and raise alerts when a non-empty diff is detected.
-
----
-
-**Q36. How does the AWS Well-Architected Framework apply to this static site module?**
-
-- **Security Pillar — reduce attack surface**: the `Principal: "*"` policy is a deliberate, documented trade-off for a foundation demo. Production should use a private bucket with CloudFront OAC to eliminate direct internet access to S3.
-- **Reliability Pillar — recover from failure**: S3 Standard provides 99.999999999% durability and 99.99% availability within a region. For higher availability SLAs, cross-region replication and Route 53 failover to a secondary distribution cover regional outages.
-- **Cost Optimisation Pillar — use the right pricing model**: S3 Standard is correct for actively served content. Lifecycle rules can transition old versions (if versioning is enabled) to cheaper storage classes.
-- **Performance Efficiency Pillar — use caching**: CloudFront edge caching reduces origin request count and latency globally — the most impactful single improvement for a public static site with geographically distributed users.
+Plan and apply as two steps with a review between them. The pipeline runs `terraform init -lockfile=readonly` and `terraform plan` with `-input=false`, the bucket name and `-out`, and a person reviews the saved plan: for this project that means the policy statement and the four settings, since they decide who can read the bucket. The apply step then runs that plan file and nothing else ([Running Terraform in automation](https://developer.hashicorp.com/terraform/tutorials/automation/automate-terraform)). After the apply the same checks as in `docs/setup-guide.md`, steps 8 and 9, run as a gate, the two refusals included.
