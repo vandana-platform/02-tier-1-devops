@@ -1,364 +1,315 @@
-# Troubleshooting — CloudWatch Baseline
+# Troubleshooting: CloudWatch Baseline
 
-Common issues encountered when working with this Terraform module and their solutions.
+The numbered sections are known failure scenarios: how AWS and Terraform are documented to fail or to surprise for what this project creates, each with the official page it comes from. None of them occurred in this build. The last section, Issues Faced During Implementation, holds only what really happened while the project was built.
 
 ---
 
 ## 1. Terraform Initialization Errors
 
-### `Failed to install provider`
+### `Unsupported Terraform Core version`
+
+**Source:** [Manage Terraform versions](https://developer.hashicorp.com/terraform/tutorials/configuration-language/versions)
 
 **Symptom:**
-
 ```
-Error: Failed to install provider
-Could not retrieve the list of available versions for provider hashicorp/aws.
+Error: Unsupported Terraform Core version
 ```
 
-**Cause:** No internet access, or a corporate proxy is blocking the Terraform Registry.
-
-**Fix:**
-- Verify connectivity: `curl -I https://registry.terraform.io`
-- If behind a proxy, set the proxy environment variables:
-  ```bash
-  export HTTPS_PROXY=http://proxy.example.com:8080
-  export HTTP_PROXY=http://proxy.example.com:8080
-  ```
-- Alternatively, use a locally mirrored provider with `terraform init -plugin-dir=/path/to/providers`.
-
----
-
-### `Lock file conflict after provider upgrade`
-
-**Symptom:**
-
-```
-Error: Inconsistent dependency lock file
-The lock file does not contain a suitable checksum for provider "hashicorp/aws".
-```
-
-**Cause:** The `.terraform.lock.hcl` file was committed with checksums for a different OS or architecture.
+**Cause:** The installed Terraform is older than the `required_version` of `versions.tf`, which is `>= 1.5.0`.
 
 **Fix:**
 ```bash
-terraform providers lock \
-  -platform=linux_amd64 \
-  -platform=darwin_amd64 \
-  -platform=windows_amd64 \
-  registry.terraform.io/hashicorp/aws
+terraform version
+# install a release that meets ">= 1.5.0", then:
+terraform init -lockfile=readonly
 ```
 
----
+### Provider does not match the lock file
 
-## 2. AWS Permission Errors
+**Source:** [Dependency Lock File](https://developer.hashicorp.com/terraform/language/files/dependency-lock), [terraform init](https://developer.hashicorp.com/terraform/cli/commands/init)
 
-### `AuthFailure` — Invalid AWS Credentials
+**Symptom:** The official pages give no fixed message for this case. `terraform init -lockfile=readonly` ends with an error that names the provider and the lock file.
 
-**Symptom:**
-
-```
-Error: configuring Terraform AWS Provider: no valid credential sources found
-```
-
-**Cause:** Terraform cannot locate valid AWS credentials. This occurs when no credentials file, environment variables, or IAM role are configured.
+**Cause:** The provider that would be installed differs from the version or the checksums that `.terraform.lock.hcl` records, and the read-only option forbids changing the file.
 
 **Fix:**
 ```bash
-aws configure
-aws sts get-caller-identity  # verify credentials are active
-```
+# 1. see whether the lock file was changed
+git status --short .terraform.lock.hcl
+git diff .terraform.lock.hcl
 
-Ensure one of the following credential sources is available:
-- `~/.aws/credentials` with a valid profile
-- `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables
-- An attached IAM instance profile (if running on EC2)
+# 2. restore the committed lock file and initialize again
+git checkout -- .terraform.lock.hcl
+terraform init -lockfile=readonly
+```
 
 ---
 
-### `ExpiredToken` or `InvalidClientTokenId`
+## 2. Log Group Creation
+
+### `ResourceAlreadyExistsException`
+
+**Source:** [CreateLogGroup](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogGroup.html)
 
 **Symptom:**
-
 ```
-Error: operation error CloudWatch Logs: ..., ExpiredTokenException
+ResourceAlreadyExistsException: The specified resource already exists
 ```
 
-**Cause:** Temporary credentials (STS / SSO session) have expired.
+**Cause:** A log group named `/platform/application` is already in this Region of the account. Log group names must be unique within a Region for an account.
 
 **Fix:**
 ```bash
-# For AWS SSO
-aws sso login --profile <profile-name>
+# 1. see the log group that holds the name
+aws logs describe-log-groups --log-group-name-prefix /platform/application \
+  --query 'logGroups[].{name:logGroupName,retention:retentionInDays}' --output table
 
-# For MFA-based sessions, re-generate the token
-aws sts get-session-token --serial-number arn:aws:iam::ACCOUNT:mfa/USER --token-code 123456
+# 2. deploy under another name
+terraform plan -var="log_group_name=/platform/application-2" -out=cloudwatch-baseline-deployment-01.tfplan
 ```
 
----
+### A log group name that is not accepted
 
-### `AccessDenied` on CloudWatch or Logs operations
+**Source:** [CreateLogGroup](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogGroup.html)
 
-**Symptom:**
+**Symptom:** The official page gives no fixed message. The create call is refused as an invalid parameter.
 
-```
-Error: creating CloudWatch Log Group: AccessDeniedException: User is not authorized
-to perform: logs:CreateLogGroup on resource: arn:aws:logs:us-east-1:...
-```
-
-**Cause:** The IAM identity executing Terraform lacks the required CloudWatch Logs or CloudWatch permissions.
+**Cause:** The name breaks a naming rule: it must be 1 to 512 characters long, may hold only letters, digits, underscore, hyphen, forward slash, period and number sign, and cannot start with `aws/`.
 
 **Fix:**
-1. Confirm which identity is in use:
-   ```bash
-   aws sts get-caller-identity
-   ```
-2. Attach or inline a policy that includes at minimum:
-   ```json
-   {
-     "Effect": "Allow",
-     "Action": [
-       "logs:CreateLogGroup",
-       "logs:DeleteLogGroup",
-       "logs:DescribeLogGroups",
-       "logs:PutRetentionPolicy",
-       "cloudwatch:PutMetricAlarm",
-       "cloudwatch:DeleteAlarms",
-       "cloudwatch:DescribeAlarms"
-     ],
-     "Resource": "*"
-   }
-   ```
-
----
-
-## 3. CloudWatch Log Group Errors
-
-### `ResourceAlreadyExistsException` — Log Group Already Exists
-
-**Symptom:**
-
-```
-Error: creating CloudWatch Log Group (/platform/application):
-ResourceAlreadyExistsException: The specified log group already exists
-```
-
-**Cause:** A log group with the same name exists in the account and region but is not tracked in Terraform state (e.g., created manually or from a previous partial apply).
-
-**Fix:** Import the existing log group into Terraform state:
 ```bash
-terraform import aws_cloudwatch_log_group.platform /platform/application
+terraform plan -var="log_group_name=/platform/my-app" -out=cloudwatch-baseline-deployment-01.tfplan
 ```
 
-Or delete the orphaned log group if it has no data worth preserving:
+### A retention value that is not accepted
+
+**Source:** [PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html)
+
+**Symptom:** The official page gives no fixed message. The plan or the apply refuses the value of `retention_days`.
+
+**Cause:** The service accepts only the listed numbers of days: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 and 3653.
+
+**Fix:**
 ```bash
-aws logs delete-log-group --log-group-name /platform/application
-terraform apply
+terraform plan -var="retention_days=14" -out=cloudwatch-baseline-deployment-01.tfplan
+```
+
+### A changed name replaces the log group
+
+**Source:** [Working with log groups and log streams](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html)
+
+**Symptom:** The official page gives no message; there is no error. After `log_group_name` is changed, the plan shows the log group to be destroyed and created again.
+
+**Cause:** A log group cannot be renamed. A new name is a new log group, and the events of the old one are not carried over.
+
+**Fix:**
+```bash
+# read the plan before applying; a replacement deletes the stored events
+terraform plan -var="log_group_name=/platform/new-name" -out=cloudwatch-baseline-deployment-01.tfplan
+terraform show cloudwatch-baseline-deployment-01.tfplan
 ```
 
 ---
 
-### `InvalidParameterInput` — Invalid Retention Period
+## 3. Alarm Creation and State
 
-**Symptom:**
+### The alarm stays in `INSUFFICIENT_DATA`
 
-```
-Error: updating CloudWatch Log Group (/platform/application) Retention Policy:
-InvalidParameterException: The following retention policy is not valid:
-Invalid value for retentionInDays specified: 10
-```
+**Source:** [Aggregate statistics across resources](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/GetSingleMetricAllDimensions.html), [Configuring how CloudWatch alarms treat missing data](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html)
 
-**Cause:** CloudWatch Logs only accepts a specific set of allowed retention values. `10` is not in the allowed list.
+**Symptom:** The official pages give no message; there is no error. The alarm never reads `OK` or `ALARM`, although instances run in the account.
 
-**Fix:** Update `retention_days` in `variables.tf` or pass it at apply time to one of the accepted values:
+**Cause:** The alarm sets no dimension, so it reads the aggregate of the namespace `AWS/EC2`, which includes only instances with detailed monitoring. Instances with basic monitoring are not included, and metrics of other Regions are never included. With the default missing-data treatment, an evaluation range in which all data points are missing gives `INSUFFICIENT_DATA`.
 
+**Fix:**
 ```bash
-terraform apply -var="retention_days=14"
+# 1. is there any data for the metric with no dimension? (b3-request.json as in step 9 of the setup guide)
+aws cloudwatch get-metric-statistics --cli-input-json file://b3-request.json --query 'length(Datapoints)' --output json
+
+# 2. which instances have detailed monitoring?
+aws ec2 describe-instances --query 'Reservations[].Instances[].{id:InstanceId,monitoring:Monitoring.State}' --output table
 ```
 
-Accepted values: `1`, `3`, `5`, `7`, `14`, `30`, `60`, `90`, `120`, `150`, `180`, `365`, `400`, `545`, `731`, `1096`, `1827`, `2192`, `2557`, `2922`, `3288`, `3653`.
+### An alarm of the same name is updated, not refused
 
----
+**Source:** [PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)
 
-### Log Group Created but Retention Not Applied
+**Symptom:** The official page gives no message; there is no error. After the apply, an alarm that already existed under the name `dev-high-cpu` has the settings of this project.
 
-**Symptom:** The log group exists in the CloudWatch Console but shows **Never expire** as the retention policy instead of the configured value.
+**Cause:** An alarm name must be unique within the Region. Creating an alarm under an existing name updates that alarm and overwrites its configuration.
 
-**Cause:** The `retention_in_days` update failed silently due to an eventual-consistency delay, or a subsequent manual console change overrode the Terraform-managed setting.
-
-**Fix:** Run a targeted apply to force the retention policy to be re-applied:
+**Fix:**
 ```bash
-terraform apply -target=aws_cloudwatch_log_group.platform
+# before the apply: is the name taken?
+aws cloudwatch describe-alarms --alarm-names dev-high-cpu --alarm-types MetricAlarm \
+  --query 'MetricAlarms[].{name:AlarmName,metric:MetricName,namespace:Namespace}' --output table
+
+# if it is, deploy under another prefix
+terraform plan -var="environment=lab" -out=cloudwatch-baseline-deployment-01.tfplan
 ```
 
-Verify the result:
+### `LimitExceeded`
+
+**Source:** [PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)
+
+**Symptom:** The official page names the error `LimitExceeded` and gives no fixed message.
+
+**Cause:** The account has reached a quota of CloudWatch for alarms in the Region.
+
+**Fix:**
 ```bash
-aws logs describe-log-groups \
-  --log-group-name-prefix "/platform/application" \
-  --query "logGroups[*].{Name:logGroupName,Retention:retentionInDays}" \
-  --output table
+# 1. count the metric alarms of the Region
+aws cloudwatch describe-alarms --alarm-types MetricAlarm --query 'length(MetricAlarms)' --output text
+
+# 2. delete alarms nobody needs, or ask for a higher quota, then apply again
+terraform apply cloudwatch-baseline-deployment-01.tfplan
 ```
 
----
+### A period or a number of evaluation periods that is not accepted
 
-## 4. CloudWatch Metric Alarm Errors
+**Source:** [PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)
 
-### `InvalidParameterInput` — Invalid Alarm Period
+**Symptom:** The official page gives no fixed message. The create call is refused after `period` or `evaluation_periods` was changed in `main.tf`.
 
-**Symptom:**
+**Cause:** A period must be 10, 20, 30 or a multiple of 60 seconds. The evaluation periods multiplied by the period cannot be more than 604,800 seconds, and for a period under 3,600 seconds not more than 86,400 seconds.
 
-```
-Error: creating CloudWatch Metric Alarm (dev-high-cpu): ValidationError:
-The value of Period must be 10, 30, or a multiple of 60.
-```
-
-**Cause:** The `period` attribute must be `10`, `30`, or a multiple of `60`. A value like `90` or `100` is rejected.
-
-**Fix:** Update the `period` value in `main.tf` to a valid option:
+**Fix:**
 ```hcl
-period = 120  # 2 minutes — multiple of 60
+# main.tf: 2 periods of 120 seconds is 240 seconds, inside both limits
+period             = 120
+evaluation_periods = 2
+```
+
+### The alarm changes state and nobody is told
+
+**Source:** [PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)
+
+**Symptom:** The official page gives no message; there is no error. The alarm reaches `ALARM` and no notification arrives.
+
+**Cause:** An alarm runs the actions of the state it moves to. The alarm of `main.tf` names no action for any state (`docs/design-decisions.md`, decision 5).
+
+**Fix:**
+```bash
+# confirm that the three action lists are empty
+aws cloudwatch describe-alarms --alarm-names dev-high-cpu --alarm-types MetricAlarm \
+  --query 'MetricAlarms[0].{alarm:AlarmActions,ok:OKActions,insufficient:InsufficientDataActions}' --output json
 ```
 
 ---
 
-### Alarm Stuck in `INSUFFICIENT_DATA` State
+## 4. Verification
 
-**Symptom:** After apply, the alarm shows `INSUFFICIENT_DATA` in the CloudWatch Console and never transitions.
+The console view of the same resources is in step 8 of `docs/setup-guide.md`, Via AWS Console.
 
-**Cause:** The `AWS/EC2 CPUUtilization` metric has no data because no EC2 instances are running in the account, or because no `dimensions` filter is set to a specific instance emitting the metric.
+### The tags of the log group cannot be listed
 
-**Fix:** This is expected behaviour when no EC2 instances are running. The alarm will transition to `OK` or `ALARM` once instances emit `CPUUtilization` data into the `AWS/EC2` namespace. To verify the alarm configuration is correct:
+**Source:** [LogGroup](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_LogGroup.html)
+
+**Symptom:** The official page gives no fixed message. `aws logs list-tags-for-resource` is refused for the log group's ARN.
+
+**Cause:** A log group has two forms of ARN. The form with a trailing `:*` is for most actions; listing and changing tags needs the form without it.
+
+**Fix:**
 ```bash
-aws cloudwatch describe-alarms \
-  --alarm-names "dev-high-cpu" \
-  --query "MetricAlarms[*].{State:StateValue,Reason:StateReason}" \
-  --output table
+# the output log_group_arn of this project has no trailing :*
+aws logs list-tags-for-resource --resource-arn "$(terraform output -raw log_group_arn)" --query tags --output json
 ```
 
-To test alarm evaluation manually with synthetic data:
-```bash
-aws cloudwatch put-metric-data \
-  --namespace "AWS/EC2" \
-  --metric-name "CPUUtilization" \
-  --value 90 \
-  --unit Percent
-```
+### `ResourceAlreadyExistsException` for the test log stream
 
----
-
-### Alarm Name Conflict
+**Source:** [CreateLogStream](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogStream.html)
 
 **Symptom:**
-
 ```
-Error: creating CloudWatch Metric Alarm (dev-high-cpu): InvalidParameterInput:
-Alarm dev-high-cpu already exists.
+ResourceAlreadyExistsException: The specified resource already exists
 ```
 
-**Cause:** An alarm with the same name exists in the account and region but is not tracked in Terraform state.
+**Cause:** Step 7 of the setup guide was run twice. Log stream names must be unique within the log group.
 
-**Fix:** Import the existing alarm into Terraform state:
+**Fix:**
 ```bash
-terraform import aws_cloudwatch_metric_alarm.high_cpu dev-high-cpu
+# the stream is there; go on with the write and the read
+aws logs describe-log-streams --log-group-name /platform/application --query 'logStreams[].logStreamName' --output json
 ```
 
-Verify the import succeeded:
+### `ResourceNotFoundException` for the test log stream
+
+**Source:** [CreateLogStream](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogStream.html)
+
+**Symptom:**
+```
+ResourceNotFoundException: The specified resource does not exist
+```
+
+**Cause:** The log group named in the command does not exist in this Region: the apply has not run, another name was deployed, or the CLI points at another Region.
+
+**Fix:**
 ```bash
-terraform plan  # should show no changes if the remote resource matches the config
+aws configure get region
+terraform output log_group_name
 ```
 
 ---
 
 ## 5. Terraform State Problems
 
-### State file missing or corrupted
+### `Error acquiring the state lock`
+
+**Source:** [State: Locking](https://developer.hashicorp.com/terraform/language/state/locking)
 
 **Symptom:**
-
 ```
-Error: No state file was found!
+Error: Error acquiring the state lock
 ```
 
-or Terraform plans to recreate resources that already exist in AWS.
-
-**Cause:** `terraform.tfstate` was deleted, moved, or corrupted.
+**Cause:** Another Terraform process holds the lock of the local state, or an earlier one ended without releasing it.
 
 **Fix:**
-- If the resources still exist in AWS, re-import each resource:
-  ```bash
-  terraform import aws_cloudwatch_log_group.platform /platform/application
-  terraform import aws_cloudwatch_metric_alarm.high_cpu dev-high-cpu
-  ```
-- If a backup exists, restore it:
-  ```bash
-  cp terraform.tfstate.backup terraform.tfstate
-  ```
-
----
-
-### Resource already exists in AWS but not in state
-
-**Symptom:** `terraform plan` shows resources will be created, but the apply fails with a duplicate resource error.
-
-**Cause:** Resources were created outside of Terraform (manually or from a previous run that lost its state file).
-
-**Fix:** Import the orphaned resources into state before re-applying:
 ```bash
-# Log group
-terraform import aws_cloudwatch_log_group.platform /platform/application
+# 1. make sure no terraform process is still running
+pgrep -a terraform
 
-# Metric alarm
-terraform import aws_cloudwatch_metric_alarm.high_cpu dev-high-cpu
+# 2. only then release the lock, with the ID the error printed
+terraform force-unlock <LOCK_ID>
 ```
 
-Then run `terraform plan` to confirm the state matches the live infrastructure before applying further changes.
+### Saved plan no longer matches the state
 
----
+**Source:** [terraform plan command](https://developer.hashicorp.com/terraform/cli/commands/plan)
 
-## 6. Provider Version Issues
+**Symptom:** The official page gives no fixed message. `terraform apply` refuses the plan file as stale.
 
-### `Required Terraform version not met`
+**Cause:** The state changed after the plan was saved, so the plan no longer describes the step from the current state.
 
-**Symptom:**
-
-```
-Error: Unsupported Terraform Core version
-This configuration does not support Terraform version X.Y.Z.
-```
-
-**Cause:** The installed Terraform binary is older than `>= 1.0` as required by `versions.tf`.
-
-**Fix:** Upgrade Terraform:
+**Fix:**
 ```bash
-# Using tfenv (recommended)
-tfenv install 1.9.0
-tfenv use 1.9.0
-
-# Verify
-terraform version
-```
-
----
-
-## 7. Outputs Not Visible After Apply
-
-**Symptom:** After a successful `terraform apply`, no output values are printed.
-
-**Cause:** Outputs are only printed when they change. If the infrastructure already existed and no changes were made, outputs may not be re-displayed.
-
-**Fix:** Query outputs explicitly:
-```bash
-terraform output
-```
-
-Or refresh state without making changes:
-```bash
-terraform apply -refresh-only
+terraform plan -out=cloudwatch-baseline-deployment-01.tfplan
+terraform apply cloudwatch-baseline-deployment-01.tfplan
 ```
 
 ---
 
 ## Issues Faced During Implementation
+*This section documents real issues encountered while building this
+module as a personal reference.*
 
-*This section documents real issues encountered while building this module as a personal reference.*
+### The resources carried the tags of an older convention
 
-<!-- To be completed -->
+**Symptom:** Before the deployment, each resource in `main.tf` set its own `Environment` and `ManagedBy` tags, and the provider set none. A resource added later would have carried no tag unless its author remembered to copy them.
+
+**Cause:** The code was written before the repository's tag convention, which puts the shared tags in the provider and only `Name` on the resource.
+
+**Fix:** The shared tags moved to `default_tags` in `provider.tf`, with `Project` from the new variable `project_name`, and each resource kept only `Name` (`docs/design-decisions.md`, decision 7). Both resources then read back with exactly the four tags (evidence section 2, blocks I2 and I4).
+```hcl
+provider "aws" {
+  region = var.aws_region
+
+  default_tags {
+    tags = {
+      Project   = var.project_name
+      Tier      = "tier2"
+      ManagedBy = "terraform"
+    }
+  }
+}
+```
