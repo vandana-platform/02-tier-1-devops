@@ -1,0 +1,201 @@
+Evidence file s3-bucket-baseline-deployment-01.txt
+Project T2-AWS-X01 s3-bucket-baseline. Every line below was produced by deployment-01 of this project.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>.
+Not masked: the name of the bucket, which the project's own code gives, and the version IDs of the test object, which are resource IDs.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+The line that begins with the word request is one HTTP request the script sent itself, with no credentials. Of its answer the file
+keeps the status, the content type, the length and the error code. Of a refused aws call it keeps the error code.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color s3-bucket-baseline-deployment-01.tfplan
+Apply complete! Resources: 3 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 3, from terraform state list:
+  aws_s3_bucket.platform_baseline_bucket
+  aws_s3_bucket_public_access_block.platform_baseline_bucket
+  aws_s3_bucket_versioning.platform_baseline_bucket
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+s3_bucket_name = "plat-tier2-s3-bucket-baseline-01"
+-- END BLOCK --
+-- BLOCK FIXTURE --
+one test object, plat-test-object.txt, written and deleted by the checks B1 to B3 and removed for good by the destroy script
+its first version is the file first.txt, 74 bytes; its second version is the file second.txt, 75 bytes; one line of plain text each
+the script ran the commands of section 3 inside the folder that holds these files; a read writes read-back.txt there
+after the checks the bucket holds 2 version(s) and 0 delete marker(s) of the test object
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws s3api head-bucket --bucket plat-tier2-s3-bucket-baseline-01 --query BucketRegion --output text
+us-east-1
+result: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws s3api get-public-access-block --bucket plat-tier2-s3-bucket-baseline-01 --query PublicAccessBlockConfiguration --output json
+{
+    "BlockPublicAcls": true,
+    "IgnorePublicAcls": true,
+    "BlockPublicPolicy": true,
+    "RestrictPublicBuckets": true
+}
+result: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws s3api get-bucket-versioning --bucket plat-tier2-s3-bucket-baseline-01 --query Status --output text
+Enabled
+result: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws s3api get-bucket-encryption --bucket plat-tier2-s3-bucket-baseline-01 --query ServerSideEncryptionConfiguration.Rules --output json
+[
+    {
+        "ApplyServerSideEncryptionByDefault": {
+            "SSEAlgorithm": "AES256"
+        },
+        "BucketKeyEnabled": false,
+        "BlockedEncryptionTypes": {
+            "EncryptionType": [
+                "SSE-C"
+            ]
+        }
+    }
+]
+result: PASS
+-- END BLOCK --
+-- BLOCK I5 --
+$ aws s3api get-bucket-tagging --bucket plat-tier2-s3-bucket-baseline-01 --query 'sort_by(TagSet,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "plat-tier2-s3-bucket-baseline-01"
+    ],
+    [
+        "Project",
+        "tier2-s3-bucket-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+result: PASS
+-- END BLOCK --
+-- BLOCK I6 --
+$ aws s3api get-bucket-policy --bucket plat-tier2-s3-bucket-baseline-01 --query Policy --output text
+the read was refused with the error code NoSuchBucketPolicy
+result: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+$ aws s3api put-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --body first.txt --content-type text/plain --query '[ServerSideEncryption,VersionId]' --output json
+[
+    "AES256",
+    "NvqDI6BrCVRpDj7KicFYqm.xJFumOYu2"
+]
+$ aws s3api get-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --query ContentLength --output text read-back.txt
+74
+the file read back equals first.txt, byte for byte: yes
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+$ aws s3api put-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --body second.txt --content-type text/plain --query '[ServerSideEncryption,VersionId]' --output json
+[
+    "AES256",
+    "XwGEI0BmfQGViBq.igXkRpevQxW0pqGB"
+]
+$ aws s3api get-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --query ContentLength --output text read-back.txt
+75
+the file read back equals second.txt, byte for byte: yes
+$ aws s3api get-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --version-id NvqDI6BrCVRpDj7KicFYqm.xJFumOYu2 --query ContentLength --output text read-back.txt
+74
+the file read back equals first.txt, byte for byte: yes
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+$ aws s3api delete-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --query '[DeleteMarker,VersionId]' --output json
+[
+    true,
+    "FwTTm1f.7AsEvOQD02jor0Hpp5cXeTOZ"
+]
+$ aws s3api get-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --query ContentLength --output text read-back.txt
+the read was refused with the error code NoSuchKey
+$ aws s3api delete-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --version-id FwTTm1f.7AsEvOQD02jor0Hpp5cXeTOZ --query '[DeleteMarker,VersionId]' --output json
+[
+    true,
+    "FwTTm1f.7AsEvOQD02jor0Hpp5cXeTOZ"
+]
+$ aws s3api get-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --query ContentLength --output text read-back.txt
+75
+the file read back equals second.txt, byte for byte: yes
+result of B3: PASS
+-- END BLOCK --
+-- BLOCK B4 --
+$ aws s3api get-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --query ContentLength --output text read-back.txt
+75
+the file read back equals second.txt, byte for byte: yes
+request: GET /plat-test-object.txt at the REST endpoint, host plat-tier2-s3-bucket-baseline-01.s3.us-east-1.amazonaws.com, scheme https, no credentials
+answer: status 403, content type application/xml, 243 bytes
+error code in the answer: AccessDenied
+result of B4: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+the destroy script ran the commands of this block after one typed yes given to the script
+first every version and every delete marker of the test object was removed, and the whole bucket was read again:
+$ aws s3api list-object-versions --bucket plat-tier2-s3-bucket-baseline-01 --query '{Versions:Versions[].[Key,VersionId],DeleteMarkers:DeleteMarkers[].[Key,VersionId]}' --output json
+{
+    "Versions": [
+        [
+            "plat-test-object.txt",
+            "XwGEI0BmfQGViBq.igXkRpevQxW0pqGB"
+        ],
+        [
+            "plat-test-object.txt",
+            "NvqDI6BrCVRpDj7KicFYqm.xJFumOYu2"
+        ]
+    ],
+    "DeleteMarkers": null
+}
+$ aws s3api delete-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --version-id XwGEI0BmfQGViBq.igXkRpevQxW0pqGB --query VersionId --output text
+XwGEI0BmfQGViBq.igXkRpevQxW0pqGB
+$ aws s3api delete-object --bucket plat-tier2-s3-bucket-baseline-01 --key plat-test-object.txt --version-id NvqDI6BrCVRpDj7KicFYqm.xJFumOYu2 --query VersionId --output text
+NvqDI6BrCVRpDj7KicFYqm.xJFumOYu2
+$ aws s3api list-object-versions --bucket plat-tier2-s3-bucket-baseline-01 --query '{Versions:Versions[].[Key,VersionId],DeleteMarkers:DeleteMarkers[].[Key,VersionId]}' --output json
+{
+    "Versions": null,
+    "DeleteMarkers": null
+}
+then the destroy:
+$ terraform destroy -input=false -no-color -auto-approve
+Destroy complete! Resources: 3 destroyed.
+resource addresses in the state directly before the destroy, 3, from terraform state list:
+  aws_s3_bucket.platform_baseline_bucket
+  aws_s3_bucket_public_access_block.platform_baseline_bucket
+  aws_s3_bucket_versioning.platform_baseline_bucket
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource, and the bucket was read as absent
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check of the account after the destroy
+the bucket plat-tier2-s3-bucket-baseline-01: absent
+a bucket of the account with the tag Project = tier2-s3-bucket-baseline: absent
+the local state lists no resource: yes
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent at the first read and were repeated until they were: none
+result of the cleanup: PASS, nothing of this deployment is left
+-- END BLOCK --
