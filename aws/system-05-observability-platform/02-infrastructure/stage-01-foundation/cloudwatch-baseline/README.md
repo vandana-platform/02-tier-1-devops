@@ -1,8 +1,8 @@
 # CloudWatch Baseline
 
-Provisions a foundational Amazon CloudWatch observability stack using Terraform as part of the **Observability Platform infrastructure foundation**.
+Provisions an Amazon CloudWatch Logs log group with a fixed retention and one CloudWatch metric alarm on CPU utilization, using Terraform as part of the **Observability Platform infrastructure foundation**.
 
-The purpose of this project is to demonstrate how monitoring infrastructure — log ingestion and metric-based alerting — can be provisioned and managed using **Infrastructure as Code (IaC)**.
+The purpose of this project is to demonstrate how a baseline for logs and alarms can be provisioned using **Infrastructure as Code (IaC)**, and proven by inspection, by a test event written to the log group and read back, and by reading the state the alarm takes.
 
 ---
 
@@ -12,7 +12,7 @@ The purpose of this project is to demonstrate how monitoring infrastructure — 
 |---|---|
 | Repository Layer | Tier-1 DevOps Platform Systems |
 | Cloud Provider | AWS |
-| Platform System | system-05 — Observability Platform |
+| Platform System | system-05: Observability Platform |
 | Capability Layer | 02-infrastructure |
 | Infrastructure Stage | stage-01-foundation |
 
@@ -24,16 +24,20 @@ This project represents a **foundation-level observability capability** for the 
 
 | Resource | Description |
 |---|---|
-| `aws_cloudwatch_log_group` | CloudWatch Log Group (`/platform/application`, 7-day retention, `us-east-1`) |
-| `aws_cloudwatch_metric_alarm` | Metric alarm that triggers when EC2 average CPU exceeds 80% for two consecutive 2-minute periods |
+| `aws_cloudwatch_log_group` | Log group `/platform/application` that keeps its log events for 7 days |
+| `aws_cloudwatch_metric_alarm` | Alarm `dev-high-cpu` on the average of `CPUUtilization` in the namespace `AWS/EC2`, above 80 for 2 periods of 120 seconds, with no dimension and no action |
+
+The alarm names no instance and notifies nobody. What it evaluates, and why its state in an account without monitored instances is `INSUFFICIENT_DATA`, is in `docs/design-decisions.md`, decisions 4 and 5.
 
 ---
 
 ## Prerequisites
 
-- [Terraform](https://developer.hashicorp.com/terraform/install) `>= 1.0`
-- [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2.html) configured with valid credentials
-- AWS provider `~> 5.0`
+| Requirement | Version | Link |
+|---|---|---|
+| Terraform | `>= 1.5.0` | [Install Terraform](https://developer.hashicorp.com/terraform/install) |
+| AWS provider | `~> 5.0`, locked at 5.100.0 | [hashicorp/aws 5.100.0](https://registry.terraform.io/providers/hashicorp/aws/5.100.0) |
+| AWS CLI | Version 2, configured with valid credentials | [Install the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2.html) |
 
 ---
 
@@ -41,12 +45,14 @@ This project represents a **foundation-level observability capability** for the 
 
 ```
 cloudwatch-baseline/
-├── versions.tf   # Terraform and provider version constraints
-├── provider.tf   # AWS provider configuration
-├── variables.tf  # Input variable definitions
-├── main.tf       # CloudWatch log group and metric alarm resources
-├── outputs.tf    # Output values (log group name, ARN, alarm name)
-└── README.md
+├── versions.tf          # Terraform and provider version constraints
+├── provider.tf          # AWS provider configuration and default tags
+├── variables.tf         # Input variable definitions
+├── main.tf              # Log group, metric alarm and the local that names the alarm
+├── outputs.tf           # Output values (log group name, log group ARN, alarm name)
+├── .terraform.lock.hcl  # Provider versions and checksums
+├── README.md
+└── docs/                # Architecture, decisions, setup, troubleshooting, interview, evidence
 ```
 
 ---
@@ -55,10 +61,11 @@ cloudwatch-baseline/
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `aws_region` | `string` | `us-east-1` | AWS region for resource deployment |
-| `environment` | `string` | `dev` | Environment name (used in resource naming and tags) |
-| `log_group_name` | `string` | `/platform/application` | CloudWatch log group name |
-| `retention_days` | `number` | `7` | Number of days log data is retained before automatic deletion |
+| `aws_region` | `string` | `us-east-1` | Region the provider is configured with |
+| `project_name` | `string` | `tier2-cloudwatch-baseline` | Value of the `Project` tag on every taggable resource |
+| `environment` | `string` | `dev` | First part of the alarm's name, `<environment>-high-cpu`. It is used for nothing else |
+| `log_group_name` | `string` | `/platform/application` | Name of the log group, and value of its `Name` tag |
+| `retention_days` | `number` | `7` | Days the log group keeps its log events |
 
 ---
 
@@ -66,17 +73,17 @@ cloudwatch-baseline/
 
 **Initialize**
 ```bash
-terraform init
+terraform init -lockfile=readonly
 ```
 
 **Review the execution plan**
 ```bash
-terraform plan
+terraform plan -out=cloudwatch-baseline-deployment-01.tfplan
 ```
 
 **Deploy infrastructure**
 ```bash
-terraform apply
+terraform apply cloudwatch-baseline-deployment-01.tfplan
 ```
 
 **Destroy infrastructure**
@@ -84,7 +91,7 @@ terraform apply
 terraform destroy
 ```
 
-> Destroying infrastructure ensures the environment can be recreated cleanly and prevents unused cloud resources from incurring costs. CloudWatch Log Groups with stored log data may incur charges until destroyed.
+> The alarm is billed for as long as it exists, and log data for what is ingested and stored. The rates this deployment read are in step 11 of `docs/setup-guide.md`, with their source. Destroy when you are done, then confirm the cleanup as that step does.
 
 ---
 
@@ -94,36 +101,68 @@ After a successful `terraform apply`, the following values are returned:
 
 | Output | Description |
 |---|---|
-| `log_group_name` | The name of the provisioned CloudWatch Log Group |
-| `log_group_arn` | The ARN of the provisioned CloudWatch Log Group |
-| `alarm_name` | The name of the provisioned CloudWatch metric alarm |
+| `log_group_name` | The name of the log group |
+| `log_group_arn` | The ARN of the log group |
+| `alarm_name` | The name of the alarm |
 
-Example:
-```
+Output of deployment-01, placed by script from the evidence file. The account ID is masked as `<AWS_ACCOUNT_ID>`:
+
+<!-- evidence: cloudwatch-baseline-deployment-01.txt section 1 block OUTPUTS -->
+```text
+$ terraform output -no-color
+alarm_name = "dev-high-cpu"
+log_group_arn = "arn:aws:logs:us-east-1:<AWS_ACCOUNT_ID>:log-group:/platform/application"
 log_group_name = "/platform/application"
-log_group_arn  = "arn:aws:logs:us-east-1:123456789012:log-group:/platform/application"
-alarm_name     = "dev-high-cpu"
 ```
+*Source: `docs/evidence/cloudwatch-baseline-deployment-01.txt`, section 1, block OUTPUTS.*
+<!-- /evidence -->
+
+---
+
+## Verification Results
+
+From deployment-01, recorded in `docs/evidence/cloudwatch-baseline-deployment-01.txt`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Apply of the saved plan: 2 added | Done | Section 1, block APPLY |
+| Test fixture: one log stream and one log event written to the log group | Done | Section 1, block FIXTURE |
+| I1: the log group exists with a retention of 7 days | PASS | Section 2, block I1 |
+| I2: the log group carries exactly the four tags | PASS | Section 2, block I2 |
+| I3: the alarm has the settings of the code, no dimension and no action | PASS | Section 2, block I3 |
+| I4: the alarm carries exactly the four tags | PASS | Section 2, block I4 |
+| B1: the test event is read back from the log group and equals the message written | PASS | Section 3, block B1 |
+| B2: the alarm's state, read and not set by hand, is `INSUFFICIENT_DATA` | PASS | Section 3, block B2 |
+| B3: the metric the alarm watches has 0 data points with no dimension | PASS | Section 3, block B3 |
+| Destroy: the same 2 destroyed | Done | Section 4, block DESTROY |
+| Cleanup: the log group and the alarm are absent | PASS | Section 4, block CLEANUP |
+
+B2 records the state of an alarm that had not been evaluated yet; B3 shows why the state stays: the metric has no data points (`docs/design-decisions.md`, decision 4). The console view of the same resources is in step 8 of `docs/setup-guide.md`, Via AWS Console.
 
 ---
 
 ## Troubleshooting
 
-**`ResourceAlreadyExistsException` — Log Group already exists**
+**`ResourceAlreadyExistsException` when the log group is created**
 
-A log group with the same name exists in the account but is not tracked in Terraform state. Import it with `terraform import aws_cloudwatch_log_group.platform /platform/application` or destroy the orphaned group via the AWS CLI before applying.
+A log group of the same name is already in the Region of the account. See section 2 of `docs/troubleshooting.md`.
 
-**`InvalidParameterInput` — Invalid retention period**
+**The alarm stays in `INSUFFICIENT_DATA`**
 
-CloudWatch only accepts specific retention values. Valid options are `1`, `3`, `5`, `7`, `14`, `30`, `60`, `90`, `120`, `150`, `180`, `365`, `400`, `545`, `731`, `1096`, `1827`, `2192`, `2557`, `2922`, `3288`, and `3653`. Update `retention_days` in `variables.tf` to one of these values.
+With no dimension the alarm reads an aggregate that holds only instances with detailed monitoring. See section 3 of `docs/troubleshooting.md`.
+
+**The resources carried the tags of an older convention**
+
+This happened in this build, before the deployment. See Issues Faced During Implementation in `docs/troubleshooting.md`.
 
 ---
 
 ## Learning Outcomes
 
-- Observability infrastructure provisioning with Terraform
-- AWS CloudWatch Log Group creation and retention configuration
-- AWS CloudWatch metric alarm setup for EC2 CPU monitoring
-- Terraform lifecycle management (`init` → `plan` → `apply` → `destroy`)
-- Verifying observability resources via AWS CLI and AWS Console
-- Troubleshooting CloudWatch provisioning errors
+- CloudWatch Logs log groups, log streams and retention
+- CloudWatch metric alarms: period, evaluation periods, threshold and the three states
+- What an alarm with no dimension evaluates, and why missing data leaves it in `INSUFFICIENT_DATA`
+- Proving a log group by writing one event and reading it back
+- Applying a saved plan so that what was reviewed is what is created
+- Terraform lifecycle management (`init`, `plan`, `apply`, `destroy`)
+- Verifying a cleanup resource by resource via the AWS CLI
