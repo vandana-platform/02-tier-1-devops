@@ -4,6 +4,12 @@ variable "aws_region" {
   default     = "us-east-1"
 }
 
+variable "project_name" {
+  description = "Value of the Project tag, set on every taggable resource through default_tags"
+  type        = string
+  default     = "tier2-cloudwatch-baseline"
+}
+
 variable "environment" {
   description = "Environment name"
   type        = string

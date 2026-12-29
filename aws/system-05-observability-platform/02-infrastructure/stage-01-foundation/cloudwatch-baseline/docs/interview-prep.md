@@ -1,664 +1,222 @@
-# Interview Questions — CloudWatch Baseline
+# Interview Questions: CloudWatch Baseline
 
-DevOps-level interview questions covering the concepts demonstrated in this project. Questions are grouped by topic and progress from foundational to advanced.
+Questions and answers on CloudWatch Logs, CloudWatch alarms and the Terraform that declares them in this project.
+
+An answer about this project names what it rests on: a code file, a decision in `docs/design-decisions.md`, or a section of the evidence file `docs/evidence/cloudwatch-baseline-deployment-01.txt`. A statement about how AWS or Terraform behaves links the official page it comes from.
 
 ---
 
 ## Foundational CloudWatch Concepts
 
-**Q1. What is Amazon CloudWatch and what problems does it solve?**
+**Q1. What does this project build, in one sentence?**
 
-Amazon CloudWatch is AWS's native observability service. It collects metrics, logs, and events from AWS services and custom workloads, provides alarming and visualisation, and enables automated responses to operational changes. Without CloudWatch, operators would have no centralised visibility into the health, performance, or usage patterns of their AWS infrastructure. It solves three core observability problems: metrics collection and alerting, log aggregation and querying, and event-driven automation.
+One CloudWatch Logs log group that keeps its events for 7 days and one CloudWatch metric alarm on the average CPU utilization of the namespace `AWS/EC2`, both declared in `main.tf`. The two do not refer to each other: the alarm watches a metric, not the log group.
 
-```mermaid
-flowchart LR
-    EC2[EC2 / Lambda / RDS\nand other AWS services] -->|Metrics & Logs| CW[Amazon CloudWatch]
-    CW --> Alarms[Metric Alarms]
-    CW --> Logs[Log Groups]
-    CW --> Dash[Dashboards]
-    Alarms -->|Trigger| SNS[SNS / Auto Scaling\n/ Lambda]
-```
+**Q2. What is the difference between a log event, a log stream and a log group?**
 
----
-
-**Q2. What is a CloudWatch Log Group and how does it differ from a Log Stream?**
-
-A **Log Group** is a named container that groups log streams sharing the same retention, access control, and metric filter settings. A **Log Stream** is a sequence of log events from a single source — typically a single EC2 instance, Lambda function execution environment, or application process. Log Groups define the data lifecycle; Log Streams are the individual emitters within that lifecycle.
-
-| Concept | Scope | Created by |
-|---------|-------|-----------|
-| Log Group | Container for related streams | You (or Terraform) |
-| Log Stream | Single source of log events | The emitting agent (CloudWatch Agent, Lambda, etc.) |
-| Log Event | Individual timestamped log entry | The application |
-
----
-
-**Q3. What is a CloudWatch metric and what is a namespace?**
-
-A **metric** is a time-ordered set of numeric data points representing a measurable value — CPU percentage, request count, latency in milliseconds. Every metric belongs to a **namespace**, which is a container that isolates metrics from different sources to prevent naming collisions. AWS services publish metrics under reserved namespaces like `AWS/EC2`, `AWS/RDS`, and `AWS/Lambda`. Custom application metrics are published under a user-defined namespace such as `MyApp/WebTier`. In this module, the alarm monitors the `AWS/EC2` namespace, which is where EC2 automatically publishes `CPUUtilization`, `NetworkIn`, `NetworkOut`, and other instance-level metrics.
-
----
-
-**Q4. What is a CloudWatch metric alarm and what states can it be in?**
-
-A metric alarm watches a single CloudWatch metric (or the result of a math expression) and performs actions when the metric crosses a threshold for a required number of evaluation periods. A metric alarm has three possible states:
-
-| State | Meaning |
-|-------|---------|
-| `OK` | The metric is within the defined threshold |
-| `ALARM` | The metric has breached the threshold for the required number of consecutive evaluation periods |
-| `INSUFFICIENT_DATA` | Not enough data has been received to evaluate the alarm — common on new alarms or when the monitored resource is not running |
-
----
-
-**Q5. What is the difference between CloudWatch Metrics and CloudWatch Logs?**
-
-**Metrics** are numeric time-series data points stored in the CloudWatch metrics data store, aggregated at configurable periods, and used for alarming and dashboards. They are pre-aggregated — you cannot inspect individual metric events. **Logs** are unstructured or structured text events stored in Log Groups. Logs retain the full event detail and can be queried with Logs Insights. You can create **Metric Filters** on Log Groups to extract numeric values from log patterns and publish them as custom metrics, bridging the two systems — for example, counting `ERROR` log entries per minute and alarming when that count exceeds a threshold.
-
----
-
-**Q6. What are CloudWatch alarm dimensions and why does this module omit them?**
-
-Dimensions are key-value pairs that narrow a metric to a specific resource. For example, `{ InstanceId = "i-1234567890abcdef0" }` scopes a `CPUUtilization` alarm to a single EC2 instance. Without dimensions, the alarm monitors the account-wide aggregate of that metric across all instances. This module omits dimensions because no EC2 instance ID is known at the time the module is applied — it is a standalone observability baseline not coupled to any specific compute module. The `INSUFFICIENT_DATA` state is expected until EC2 instances emit metrics.
+A log stream is a sequence of log events that share the same source, and a log group is a group of log streams that share the same retention, monitoring and access control settings ([Amazon CloudWatch Logs concepts](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatchLogsConcepts.html), [Working with log groups and log streams](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html)). In this project the log group is `aws_cloudwatch_log_group.platform` in `main.tf`; the one stream and the one event of deployment-01 were written by the AWS CLI as a test fixture (evidence section 1, block FIXTURE).
 
 ```mermaid
 flowchart TD
-    CWAlarm[CloudWatch Alarm\nCPUUtilization > 80%]
-    subgraph NoDimensions[No Dimensions — Account Aggregate]
-        All[All EC2 instances\nin the account\naverage CPUUtilization]
-    end
-    subgraph WithDimensions[With InstanceId Dimension]
-        One[Single instance\ni-1234567890abcdef0\nCPUUtilization]
-    end
-    CWAlarm --> NoDimensions
-    CWAlarm --> WithDimensions
+    G["Log group: /platform/application<br/>retention 7 days"] --> S["Log stream: plat-test-fixture"]
+    S --> E["Log event: one message and its time"]
 ```
 
----
+**Q3. What is a metric, a namespace and a dimension?**
 
-## Service-Specific — CloudWatch Deep Dive
+A namespace is a container for metrics, and metrics in different namespaces are isolated from each other; AWS services use names of the form `AWS/service`, such as `AWS/EC2` ([Metrics concepts](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html)). A dimension narrows a metric to one thing, such as one instance. The alarm in `main.tf` names the metric `CPUUtilization` and the namespace `AWS/EC2` and sets no dimension, which is decision 4 of `docs/design-decisions.md`.
 
-**Q7. What metrics does EC2 publish to CloudWatch by default, and what requires the CloudWatch Agent?**
+**Q4. What are the states of a CloudWatch alarm?**
 
-EC2 publishes the following metrics to `AWS/EC2` by default under basic monitoring (5-minute resolution):
+`OK`, `ALARM` and `INSUFFICIENT_DATA`. A new metric alarm is set to `INSUFFICIENT_DATA` at once, is then evaluated, and moves to the state the data gives ([PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)). Deployment-01 read `INSUFFICIENT_DATA` for this project's alarm (evidence section 3, block B2).
 
-| Metric | Description |
-|--------|-------------|
-| `CPUUtilization` | Percentage of EC2 compute units in use |
-| `NetworkIn` / `NetworkOut` | Bytes transferred in/out of the instance |
-| `DiskReadOps` / `DiskWriteOps` | Instance store disk I/O operations |
-| `StatusCheckFailed` | Combined instance and system status check failures |
+**Q5. Do logs and metrics have anything to do with each other in this project?**
 
-**Memory utilisation and disk space are not published by default.** They require installing the CloudWatch Agent on the instance, which reads OS-level metrics and pushes them to a custom namespace (typically `CWAgent`). This is a common interview gotcha — `MemoryUtilization` is absent from the default `AWS/EC2` namespace.
+No. The log group stores events; the alarm reads a metric that Amazon EC2 publishes. Nothing in `main.tf` turns log events into a metric, and the project declares no metric filter (`docs/design-decisions.md`, decision 5). A reader should not expect the alarm to react to what is written to the log group.
 
 ---
 
-**Q8. What is the difference between basic monitoring and detailed monitoring for EC2?**
+## CloudWatch Logs: Log Groups and Retention
 
-| Feature | Basic Monitoring | Detailed Monitoring |
-|---------|-----------------|---------------------|
-| Metric resolution | 5-minute granularity | 1-minute granularity |
-| Cost | Included | Additional charge per instance |
-| Use case | General operational awareness | Responsive alarming, Auto Scaling triggers |
-| Minimum alarm period | Effectively 5 minutes | 60 seconds |
+**Q6. What happens to log events if no retention is set?**
 
-Detailed monitoring is enabled per instance via `monitoring { enabled = true }` in the `aws_instance` resource. For production workloads that need fast Auto Scaling responses or sub-5-minute detection, detailed monitoring is required.
+They are kept indefinitely and never expire, which is the default ([What is Amazon CloudWatch Logs?](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/WhatIsCloudWatchLogs.html)). This project sets `retention_in_days` from the variable `retention_days`, default 7 (`variables.tf`, `main.tf`), so storage does not grow without bound (`docs/design-decisions.md`, decision 3).
 
----
+**Q7. Can any number of days be used for retention?**
 
-**Q9. What are the available CloudWatch metric statistics and when would you use each?**
+No. The service accepts a fixed list of values, from 1 day up to 3653 days ([PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html)). A value outside the list is refused; section 2 of `docs/troubleshooting.md` gives the list.
 
-A statistic determines how data points are aggregated within each evaluation period before comparison to the threshold:
+**Q8. How was the retention of this log group proven?**
 
-| Statistic | Description | Use Case |
-|-----------|-------------|----------|
-| `Average` | Mean value across the period | CPU utilisation — this module |
-| `Sum` | Total of all data points | Request counts, error counts |
-| `Minimum` | Lowest data point | Detecting when a metric drops below a floor |
-| `Maximum` | Highest data point | Catching peak spikes that average would hide |
-| `SampleCount` | Number of data points received | Validating that metrics are being emitted |
-| `p99` / `p95` (percentile) | Value at the Nth percentile | Latency alarming — average masks tail latency |
+By reading it back from the account, not from the Terraform state: `aws logs describe-log-groups` returned the name with `retentionInDays` 7 (evidence section 2, block I1). The console showed the same as one week (`docs/setup-guide.md`, step 8).
 
-For latency alarms, **always use a percentile statistic** (e.g., `p99`) rather than `Average`. An average latency of 200ms can hide a p99 of 5 seconds, which customers directly experience.
+**Q9. What rules does a log group name follow, and can a log group be renamed?**
 
----
+The name must be unique within a Region for an account, 1 to 512 characters long, made of letters, digits and a few punctuation characters, and it cannot start with `aws/` ([CreateLogGroup](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogGroup.html)). A log group cannot be renamed; another name means another log group ([Working with log groups and log streams](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html)). That is why the name is an input variable here (`docs/design-decisions.md`, decision 2).
 
-**Q10. What is the `treat_missing_data` attribute on a CloudWatch alarm and why does it matter?**
+**Q10. How do you prove that a log group works, and not only that it exists?**
 
-`treat_missing_data` controls how the alarm evaluates a period in which no metric data was received. Options:
+Write an event and read it back. Deployment-01 created the stream `plat-test-fixture`, wrote one event with `put-log-events`, read the stream from its start with `get-log-events`, and compared the message read with the message written (evidence section 1, block FIXTURE; section 3, block B1). Existence alone was the inspection check I1.
 
-| Value | Behaviour | Risk |
-|-------|-----------|------|
-| `missing` (default) | The period is treated as missing; alarm state does not change | Can mask a resource that has stopped emitting — dangerous for uptime alarms |
-| `notBreaching` | Missing data is treated as within threshold | Alarm stays `OK` when a resource disappears — always use with caution |
-| `breaching` | Missing data is treated as a threshold violation | Forces `ALARM` if metrics stop — best for uptime monitoring |
-| `ignore` | Missing periods are skipped; the alarm requires non-missing data to evaluate | Useful for metrics that legitimately have gaps |
-
-For a CPU alarm that should fire if an instance stops reporting, set `treat_missing_data = "breaching"`. For a request count alarm on a service that is legitimately idle overnight, `"notBreaching"` or `"ignore"` prevents false pages.
-
----
-
-**Q11. What are evaluation periods and data points to alarm, and what is the difference between them?**
-
-**Evaluation periods** (`evaluation_periods`) is the total number of periods checked. **Data points to alarm** (`datapoints_to_alarm`) is the number of those periods that must breach the threshold to trigger the alarm. When `datapoints_to_alarm` is not set, it defaults to equal `evaluation_periods` — meaning all evaluated periods must breach (consecutive breach required). Setting `datapoints_to_alarm` lower than `evaluation_periods` enables an **M of N** alarm pattern:
-
-```hcl
-evaluation_periods  = 5   # look back over 5 periods
-datapoints_to_alarm = 3   # alarm if 3 out of 5 breach the threshold
+```mermaid
+flowchart LR
+    W["put-log-events<br/>one event"] --> G["Log group<br/>/platform/application"]
+    G --> R["get-log-events<br/>from the head"]
+    R --> C{"message read<br/>equals message written?"}
+    C -->|yes| P["B1: PASS"]
 ```
 
-This reduces false positives from transient spikes while still catching sustained issues faster than requiring all N to breach consecutively. This module uses the default consecutive pattern (`evaluation_periods = 2`, `datapoints_to_alarm` not set), which requires both consecutive periods to breach.
+**Q11. Why did listing the log group's tags need a particular form of its ARN?**
+
+A log group has an ARN with a trailing `:*` and one without, and the tag actions need the one without ([LogGroup](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_LogGroup.html)). The output `log_group_arn` of `outputs.tf` has no trailing `:*`, as the placed output shows (evidence section 1, block OUTPUTS), so the tag check used it as it is (evidence section 2, block I2).
 
 ---
 
-**Q12. What is a CloudWatch metric alarm action and how would you wire one to send an email notification?**
+## CloudWatch Alarms: Evaluation and State
 
-Alarm actions are ARNs of AWS resources that CloudWatch invokes when the alarm transitions to `ALARM`, `OK`, or `INSUFFICIENT_DATA`. The most common action is an SNS topic ARN, which can fan out to email subscribers, Lambda functions, SQS queues, or third-party integrations like PagerDuty. To send an email notification:
+**Q12. What do period, evaluation periods and threshold mean for this alarm?**
 
-1. Create an SNS topic and subscribe an email address to it.
-2. Reference the topic ARN in `alarm_actions` on the `aws_cloudwatch_metric_alarm` resource:
+The period is the length of time that makes one data point; the evaluation periods are how many of the most recent data points are looked at ([Alarm evaluation](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation.html)). `main.tf` sets a period of 120 seconds, 2 evaluation periods, the statistic `Average` and a threshold of 80 with `GreaterThanThreshold`. So the alarm goes to `ALARM` when two data points in a row, each an average over 120 seconds, are above 80. The console words it as more than 80 for 2 data points within 4 minutes (`docs/setup-guide.md`, step 8).
 
-```hcl
-resource "aws_cloudwatch_metric_alarm" "high_cpu" {
-  alarm_name    = "${var.environment}-high-cpu"
-  # ... other attributes ...
-  alarm_actions = [aws_sns_topic.alerts.arn]
-  ok_actions    = [aws_sns_topic.alerts.arn]
-}
-```
+**Q13. The alarm names no instance. What does it evaluate?**
 
-This module intentionally omits alarm actions to keep the baseline self-contained. The next step is to create an SNS topic in a companion module and pass its ARN in as a variable.
-
----
-
-**Q13. What is a composite alarm and when would you use one instead of individual metric alarms?**
-
-A **composite alarm** (`aws_cloudwatch_composite_alarm` in Terraform) combines the states of multiple metric alarms using boolean logic (`AND`, `OR`, `NOT`). For example, alert only when CPU is high AND memory is high AND error rate is elevated — avoiding false positives from any single metric spike. Composite alarms reduce alert noise in high-traffic systems where isolated metric breaches are expected and not actionable. They are particularly valuable in production platforms where an on-call engineer should be paged only when multiple correlated signals confirm a real incident.
+With no dimension, CloudWatch returns statistics for all dimensions in the `AWS/EC2` namespace, and that aggregate includes only instances with detailed monitoring; instances with basic monitoring are not included ([Aggregate statistics across resources](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/GetSingleMetricAllDimensions.html)). Metrics are separate between Regions, so it is one Region only. `docs/design-decisions.md`, decision 4, records this as the design decision of the project.
 
 ```mermaid
 flowchart TD
-    CPU[Alarm: HighCPU\nCPUUtilization > 80%]
-    MEM[Alarm: HighMemory\nMemoryUtilization > 85%]
-    ERR[Alarm: HighErrorRate\nErrorCount > 100/min]
-    COMP["Composite Alarm\nHighCPU AND (HighMemory OR HighErrorRate)"]
-    SNS[SNS → PagerDuty]
-    CPU --> COMP
-    MEM --> COMP
-    ERR --> COMP
-    COMP --> SNS
+    A["Alarm dev-high-cpu<br/>no dimension"] --> N["Namespace AWS/EC2, one Region"]
+    N --> D["Instances with detailed monitoring: included"]
+    N --> B["Instances with basic monitoring: not included"]
+    D --> V{"Any data points?"}
+    V -->|no| I["INSUFFICIENT_DATA"]
+    V -->|yes| O["OK or ALARM"]
 ```
 
----
+**Q14. Why was the alarm in `INSUFFICIENT_DATA`, and is that a failure?**
 
-**Q14. What is CloudWatch Anomaly Detection and how does it differ from a static threshold alarm?**
+It is the expected state, not a failure. The account had no instance with detailed monitoring, so the metric had no data points with no dimension: deployment-01 read 0 (evidence section 3, block B3). The code sets no missing-data treatment, the default is `missing`, and with it an evaluation range in which all data points are missing gives `INSUFFICIENT_DATA` ([Configuring how CloudWatch alarms treat missing data](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html)). The state was read from the account and not set by hand (evidence section 3, block B2).
 
-CloudWatch Anomaly Detection uses machine learning to model the expected value of a metric based on its historical pattern — accounting for time-of-day cycles, day-of-week patterns, and seasonal trends. An anomaly detection alarm fires when the metric deviates beyond a configurable band above or below the expected value, rather than crossing a fixed threshold. This is more intelligent than a static threshold for metrics whose normal value changes over time:
+**Q15. Did deployment-01 show the alarm being evaluated?**
 
-| Approach | Threshold Type | Adapts to Patterns | Risk |
-|----------|---------------|-------------------|------|
-| Static threshold (this module) | Fixed number | No | High false-positive or false-negative rate on variable workloads |
-| Anomaly detection | Dynamic band | Yes — learns from history | Requires sufficient historical data; initial training period produces no alarms |
+No, and the documents do not claim it. The state reason read with the state says the alarm had not been checked since it was created (evidence section 3, block B2). What the evidence proves is the state that was read and that the metric had no data; that an evaluation with no data keeps `INSUFFICIENT_DATA` is the documented behavior ([Configuring how CloudWatch alarms treat missing data](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html)).
 
-In Terraform, anomaly detection alarms use `aws_cloudwatch_metric_alarm` with `comparison_operator = "GreaterThanUpperThreshold"` and an `aws_cloudwatch_metric_alarm` anomaly detection band resource.
+**Q16. What are the ways an alarm can treat missing data?**
 
----
+Four: `notBreaching` treats missing points as good, `breaching` as bad, `ignore` keeps the current state, and `missing`, the default, lets the alarm go to `INSUFFICIENT_DATA` when all points of the evaluation range are missing ([Configuring how CloudWatch alarms treat missing data](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html)). This project leaves the setting out of `main.tf`, and it read back as `missing` (evidence section 2, block I3).
 
-**Q15. What is CloudWatch Metric Math and when would you use it in an alarm?**
+| Treatment | A window with no data | Fits |
+|---|---|---|
+| `missing` | `INSUFFICIENT_DATA` | A metric that should always report |
+| `notBreaching` | Counted as within the threshold | A metric that reports only when something happens |
+| `breaching` | Counted as over the threshold | A heartbeat, where silence is the failure |
+| `ignore` | The state stays as it was | A metric with known gaps |
 
-Metric Math allows you to perform arithmetic across multiple CloudWatch metrics and alarm on the result. Common uses include:
+**Q17. What happens when this alarm reaches `ALARM`?**
 
-- Compute error rate as a percentage: `(error_count / total_count) * 100`
-- Aggregate a metric across multiple instances without creating separate alarms
-- Calculate the difference between two metrics (e.g., lag = messages sent − messages consumed)
+Nothing beyond the state change. An alarm runs the actions of the state it moves to ([PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)), and `main.tf` names none; deployment-01 read all three action lists back empty (evidence section 2, block I3). `docs/design-decisions.md`, decision 5, names a notification topic as the next step.
 
-In Terraform, metric math alarms use `metric_query` blocks instead of the `metric_name`/`namespace`/`statistic` shorthand:
+**Q18. What would you change to make this a real CPU alarm for one service?**
 
-```hcl
-resource "aws_cloudwatch_metric_alarm" "error_rate" {
-  alarm_name          = "high-error-rate"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  threshold           = 5
+Give it the dimension of what it protects, decide the missing-data treatment on purpose, and add an action. A per-instance alarm also works with basic monitoring, which the aggregate does not ([Aggregate statistics across resources](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/GetSingleMetricAllDimensions.html)). In the code that is a `dimensions` argument and an `alarm_actions` argument in `main.tf`; `docs/design-decisions.md`, decisions 4 and 5, say when.
 
-  metric_query {
-    id          = "error_rate"
-    expression  = "errors / requests * 100"
-    label       = "Error Rate (%)"
-    return_data = true
-  }
+**Q19. What happens if an alarm of the same name already exists when Terraform applies?**
 
-  metric_query {
-    id = "errors"
-    metric {
-      metric_name = "ErrorCount"
-      namespace   = "MyApp"
-      period      = 60
-      stat        = "Sum"
-    }
-  }
-
-  metric_query {
-    id = "requests"
-    metric {
-      metric_name = "RequestCount"
-      namespace   = "MyApp"
-      period      = 60
-      stat        = "Sum"
-    }
-  }
-}
-```
-
----
-
-**Q16. What is a CloudWatch Log Metric Filter and when would you use one?**
-
-A Log Metric Filter scans incoming log events in a Log Group for a pattern and publishes a count or extracted numeric value as a custom CloudWatch metric. This allows you to alarm on application-level conditions — error rates, specific exception types, latency values extracted from structured JSON logs — using the same CloudWatch Alarms infrastructure as infrastructure metrics. A typical pattern: emit structured JSON logs, create a metric filter to extract `http_response_time`, and alarm when the p99 latency exceeds a threshold.
-
-```mermaid
-flowchart LR
-    APP[Application] -->|JSON logs| LG[Log Group\n/platform/application]
-    LG --> MF[Metric Filter\npattern: ERROR]
-    MF -->|publishes count| CM[Custom Metric\nMyApp/ErrorCount]
-    CM --> AL[CloudWatch Alarm\nErrorCount > 50/min]
-    AL --> SNS[SNS notification]
-```
-
----
-
-**Q17. What is a CloudWatch log subscription filter and what can you do with it?**
-
-A subscription filter streams real-time log events from a Log Group to a destination — an AWS Lambda function, a Kinesis Data Stream, or a Kinesis Data Firehose. It applies a filter pattern so only matching events are forwarded, reducing downstream processing costs. Common use cases:
-
-| Destination | Use Case |
-|-------------|----------|
-| Lambda | Real-time log processing, alerting, enrichment, forwarding to third-party tools (Splunk, Datadog) |
-| Kinesis Data Stream | Fan-out to multiple consumers; Elasticsearch ingestion |
-| Kinesis Data Firehose | Long-term archival to S3 in Parquet or JSON format for cost-efficient cold storage |
-
-In Terraform, subscription filters are declared with `aws_cloudwatch_log_subscription_filter`. Each log group supports one subscription filter with a Kinesis destination and one with a Lambda destination.
-
----
-
-**Q18. What is CloudWatch Logs Insights and how does it differ from a Metric Filter?**
-
-**CloudWatch Logs Insights** is an interactive query language for analysing stored log data. It provides SQL-like syntax for filtering, aggregating, and visualising log events on demand or on a schedule. **Metric Filters** run continuously in the background and publish metrics from future log events — they cannot query historical data. Logs Insights queries analyse historical data but do not trigger alarms. They are complementary:
-
-| Feature | CloudWatch Logs Insights | Metric Filter |
-|---------|--------------------------|---------------|
-| Query historical data | Yes | No — future events only |
-| Real-time alarming | No | Yes — via custom metric |
-| Syntax | SQL-like query language | Simple pattern matching or JSON field extraction |
-| Cost | Per query, per GB scanned | Per custom metric emitted |
-| Use case | Ad-hoc incident investigation | Continuous monitoring, alerting |
-
----
-
-**Q19. What is the CloudWatch Agent and how does it extend the observability baseline?**
-
-The CloudWatch Agent is an open-source daemon that runs on EC2 instances (or on-premises servers) and publishes OS-level metrics and log files to CloudWatch. It bridges the gap left by default EC2 metrics — memory utilisation, swap usage, per-disk IOPS, and custom application log files are not visible in the `AWS/EC2` namespace without it. The agent is configured via a JSON file (typically stored in SSM Parameter Store) and installed via Systems Manager Run Command or EC2 user data. In Terraform, the agent configuration is published to SSM using `aws_ssm_parameter` and applied to the instance via `aws_ssm_association`.
-
----
-
-**Q20. What is CloudWatch Container Insights and when would you use it?**
-
-Container Insights is a CloudWatch capability that collects, aggregates, and summarises metrics and logs from containerised workloads — ECS, EKS, and Kubernetes on EC2. It publishes container-level CPU, memory, network, and disk metrics to the `ContainerInsights` namespace, which are not visible in the default `AWS/ECS` or `AWS/EC2` namespaces. It also surfaces task-level and service-level metrics, making it possible to alarm on pod restarts, OOM kills, or per-task CPU saturation. In Terraform, it is enabled on an ECS cluster via the `setting { name = "containerInsights" value = "enabled" }` block.
-
----
-
-**Q21. What is CloudWatch in the context of cross-account observability, and how would you implement it?**
-
-Cross-account observability lets a central monitoring account ingest metrics, logs, and trace data from multiple source accounts (workload accounts) without requiring cross-account role assumption on every API call. It is implemented using **CloudWatch cross-account observability**:
-
-1. Designate a **monitoring account** and link source accounts to it.
-2. In each source account, grant the monitoring account permission to pull metrics and logs.
-3. In the monitoring account, create dashboards and alarms that query across all linked accounts.
-
-```mermaid
-graph TD
-    MonAccount[Monitoring Account\nCentralised Dashboards & Alarms]
-    DevAcc[Dev Account\nCloudWatch Metrics & Logs]
-    StagingAcc[Staging Account\nCloudWatch Metrics & Logs]
-    ProdAcc[Prod Account\nCloudWatch Metrics & Logs]
-    DevAcc -->|cross-account link| MonAccount
-    StagingAcc -->|cross-account link| MonAccount
-    ProdAcc -->|cross-account link| MonAccount
-```
-
-In Terraform, this is implemented using `aws_oam_link` (in source accounts) and `aws_oam_sink` (in the monitoring account).
-
----
-
-**Q22. What are CloudWatch Dashboards and what are their limitations?**
-
-CloudWatch Dashboards provide customisable views of metrics, alarms, and log query results in the AWS Console. They are useful for operational at-a-glance views and sharing context during incident response. Dashboards support time-series graphs, alarms widgets, number widgets, and text annotations. Limitations:
-
-- No native alerting — dashboards are passive views, not active monitors
-- Limited to a single AWS account and region per widget unless cross-account observability is configured
-- No native support for dynamic thresholds or conditional formatting
-- Visualisation is less rich than purpose-built tools like Grafana
-- Dashboards are charged per dashboard per month after the first three free dashboards
-
-In Terraform, dashboards are declared as `aws_cloudwatch_dashboard` with the widget layout defined as a JSON body.
-
----
-
-**Q23. How does log retention cost work in CloudWatch, and how would you reduce it for long-term compliance storage?**
-
-CloudWatch Logs charges $0.50/GB for data ingestion and $0.03/GB/month for archived storage. For compliance requirements that mandate multi-year retention, storing all data in CloudWatch becomes expensive at scale. The recommended pattern is a tiered approach:
-
-```mermaid
-flowchart LR
-    LG[CloudWatch Log Group\n7-30 day hot retention] -->|Subscription Filter\nKinesis Firehose| S3[S3 Bucket\nParquet / Gzip\n7-year archival at ~$0.023/GB/month]
-    LG -->|Logs Insights| Analysis[Ad-hoc query\nduring incident window]
-    S3 -->|Athena| LongTerm[Long-term compliance queries]
-```
-
-1. Set a short retention period (7–30 days) on the Log Group for operational querying.
-2. Export to S3 via a Kinesis Data Firehose subscription filter before the retention window closes.
-3. Use Amazon Athena to query S3-archived logs for compliance audits.
-
-This reduces long-term storage cost by roughly 30× compared to keeping logs in CloudWatch.
+The create call updates the existing alarm and overwrites its configuration; it does not fail ([PutMetricAlarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricAlarm.html)). That is why the alarm's name carries a prefix from the variable `environment` (`docs/design-decisions.md`, decision 6), and why section 3 of `docs/troubleshooting.md` checks the name before an apply in a shared account.
 
 ---
 
 ## Terraform Patterns
 
-**Q24. How does Terraform manage CloudWatch resource creation order?**
+**Q20. Why is the alarm's name a local value and not written twice?**
 
-The `aws_cloudwatch_log_group` and `aws_cloudwatch_metric_alarm` resources in this module have no attribute-level dependency on each other — Terraform creates them in parallel. Dependencies are established when one resource references another's attribute. If the alarm needed to reference the log group ARN (e.g., for a log-based alarm), Terraform would infer from that attribute reference that the log group must be created first. The `depends_on` meta-argument can force ordering when no attribute reference exists.
+`main.tf` uses the name for `alarm_name` and for the `Name` tag. Writing `${var.environment}-high-cpu` once, in the local `alarm_name`, means the two cannot differ (`docs/design-decisions.md`, decision 6).
 
----
+**Q21. What does the variable `environment` do in this project?**
 
-**Q25. How do you import an existing CloudWatch Log Group or metric alarm into Terraform state?**
+Only one thing: it is the first part of the alarm's name (`variables.tf`, `main.tf`). It sets no tag and selects no settings. The tags come from `default_tags` in `provider.tf` and hold no environment (`docs/design-decisions.md`, decisions 6 and 7).
 
-Use `terraform import` with the resource address and the resource's unique identifier:
+**Q22. How are the tags applied, and how was that proven?**
 
-```bash
-# Import a log group — identifier is the log group name
-terraform import aws_cloudwatch_log_group.platform /platform/application
+`provider.tf` sets `Project`, `Tier` and `ManagedBy` as default tags, which the provider applies to every resource that supports tags ([Configure default tags for AWS resources](https://developer.hashicorp.com/terraform/tutorials/aws/aws-default-tags)); each resource adds `Name` in `main.tf`. Both resources read back with exactly those four (evidence section 2, blocks I2 and I4).
 
-# Import a metric alarm — identifier is the alarm name
-terraform import aws_cloudwatch_metric_alarm.high_cpu dev-high-cpu
+**Q23. Why was the plan saved to a file before the apply?**
+
+So that the apply makes exactly the changes that were reviewed, and nothing that changed in between ([terraform plan command](https://developer.hashicorp.com/terraform/cli/commands/plan)). Deployment-01 applied `cloudwatch-baseline-deployment-01.tfplan`, and the placed output shows 2 added and the two addresses the state listed afterwards (evidence section 1, block APPLY).
+
+```mermaid
+flowchart LR
+    P["terraform plan -out"] --> F["saved plan file"]
+    F --> R["review: 2 to add"]
+    R --> A["terraform apply <saved plan>"]
+    A --> S["state lists the same 2 addresses"]
 ```
 
-After importing, always run `terraform plan` to confirm the imported resource configuration matches what is declared in `main.tf`. Any drift will appear as a planned change and must be reconciled before applying further changes.
+**Q24. In which order does Terraform create the two resources?**
 
----
+In no fixed order. Neither resource refers to the other in `main.tf`, so there is no dependency between them, and Terraform may create them in parallel (`docs/architecture.md`, Resource Architecture).
 
-**Q26. What are Terraform output values and how would a downstream module consume the log group ARN?**
+**Q25. What do the version constraint and the lock file each do?**
 
-Outputs expose resource attributes after `terraform apply`. A downstream module that creates a subscription filter or attaches log delivery permissions references this module's `log_group_name` output via module output syntax:
-
-```hcl
-module "cloudwatch_baseline" {
-  source         = "../cloudwatch-baseline"
-  environment    = "prod"
-  log_group_name = "/platform/prod"
-}
-
-resource "aws_cloudwatch_log_subscription_filter" "forward_to_firehose" {
-  name            = "forward-to-s3"
-  log_group_name  = module.cloudwatch_baseline.log_group_name
-  filter_pattern  = ""
-  destination_arn = aws_kinesis_firehose_delivery_stream.s3_export.arn
-}
-```
-
----
-
-**Q27. What is a `terraform.tfvars` file and how is it used for CloudWatch baseline configuration?**
-
-`terraform.tfvars` is an automatically loaded variable definition file that provides values for variables declared in `variables.tf` without requiring CLI `-var` flags. For multi-environment workflows, separate files such as `dev.tfvars` and `prod.tfvars` are used and passed explicitly with `-var-file=prod.tfvars`:
-
-```hcl
-# prod.tfvars
-environment    = "prod"
-log_group_name = "/platform/prod"
-retention_days = 90
-```
-
-```bash
-terraform apply -var-file=prod.tfvars
-```
-
-This keeps environment-specific values separate from the variable schema definition and the resource configuration.
+`versions.tf` says which versions are allowed, `>= 1.5.0` for Terraform and `~> 5.0` for the provider. `.terraform.lock.hcl` records the provider version that was chosen and its checksums, so every initialization installs the same one ([Dependency Lock File](https://developer.hashicorp.com/terraform/language/files/dependency-lock)). Deployment-01 ran Terraform 1.14.6 and provider 5.100.0 (evidence section 1, block VERSIONS; `docs/design-decisions.md`, decision 9).
 
 ---
 
 ## Security
 
-**Q28. What IAM permissions are required to manage CloudWatch Log Groups and metric alarms with Terraform?**
+**Q26. Which permissions does a deployment of this project need?**
 
-| Action | Resource | Purpose |
-|--------|----------|---------|
-| `logs:CreateLogGroup` | `*` | Create the log group |
-| `logs:DeleteLogGroup` | log group ARN | Destroy on `terraform destroy` |
-| `logs:DescribeLogGroups` | `*` | Read state during plan |
-| `logs:PutRetentionPolicy` | log group ARN | Set the retention period |
-| `cloudwatch:PutMetricAlarm` | `*` | Create and update the alarm |
-| `cloudwatch:DeleteAlarms` | alarm ARN | Destroy on `terraform destroy` |
-| `cloudwatch:DescribeAlarms` | `*` | Read state during plan |
+For CloudWatch Logs: create, describe, tag and delete a log group and set its retention; for the test fixture, create a log stream and write and read log events. For CloudWatch: create, describe, tag and delete a metric alarm and read metric statistics. The Prerequisites table of `docs/setup-guide.md` lists them by kind, not as a policy document.
 
-Following least privilege, scope the `Resource` field to specific ARNs in production rather than using `*`.
+**Q27. Is the log data encrypted with a key of the account?**
 
----
+Not by this code: `main.tf` sets no `kms_key_id` on the log group, and `docs/design-decisions.md`, decision 5, lists the key among what the baseline leaves out.
 
-**Q29. How would you encrypt CloudWatch Log Group data at rest with a customer-managed KMS key?**
+**Q28. What in this project must not be committed or pasted?**
 
-CloudWatch Log Groups are encrypted by default using AWS-managed keys. To use a customer-managed KMS key (CMK) for additional control — key rotation, key policy auditing, cross-account key sharing — add the `kms_key_id` attribute to the `aws_cloudwatch_log_group` resource:
-
-```hcl
-resource "aws_cloudwatch_log_group" "platform" {
-  name              = var.log_group_name
-  retention_in_days = var.retention_days
-  kms_key_id        = aws_kms_key.cloudwatch.arn
-}
-```
-
-The KMS key policy must grant `logs.<region>.amazonaws.com` permission to call `kms:Encrypt`, `kms:Decrypt`, and `kms:GenerateDataKey*`. Missing this service principal in the key policy causes log delivery failures, which can be silent and hard to diagnose.
-
----
-
-**Q30. What is the principle of least privilege as it applies to applications writing logs to CloudWatch?**
-
-An application writing logs should use an IAM role (instance profile or ECS task role) scoped to only the actions it needs against only the specific log group it writes to:
-
-```json
-{
-  "Effect": "Allow",
-  "Action": [
-    "logs:CreateLogStream",
-    "logs:PutLogEvents",
-    "logs:DescribeLogStreams"
-  ],
-  "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/platform/application:*"
-}
-```
-
-`logs:CreateLogGroup` should be omitted — the group is pre-created by Terraform and the application should not be permitted to create new groups. The trailing `:*` grants access to all log streams within the specific group.
-
----
-
-**Q31. What is a CloudWatch Logs resource policy and when is it required?**
-
-A resource policy on a CloudWatch Log Group grants permission to AWS services (not IAM identities) to deliver log events to the group. Services like Route 53, API Gateway, VPC Flow Logs, and AWS Config require a resource policy on the destination log group before they can write to it — their log delivery mechanism does not use IAM role assumption. In Terraform, resource policies are declared with `aws_cloudwatch_log_resource_policy`:
-
-```hcl
-resource "aws_cloudwatch_log_resource_policy" "vpc_flow_logs" {
-  policy_name = "vpc-flow-logs-delivery"
-  policy_document = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "delivery.logs.amazonaws.com" }
-      Action    = ["logs:CreateLogStream", "logs:PutLogEvents"]
-      Resource  = "${aws_cloudwatch_log_group.platform.arn}:*"
-    }]
-  })
-}
-```
+The state file and the saved plan, which hold the log group's ARN with the account ID, and any variable file. In every document and in the evidence file the account ID is masked as `<AWS_ACCOUNT_ID>` (evidence section 1, block OUTPUTS), and `docs/setup-guide.md`, step 10, repeats the warning for the state.
 
 ---
 
 ## Production Readiness
 
-**Q32. What would you change to make this module production-ready?**
+**Q29. What is missing before this could be used in production?**
 
-- **Alarm actions**: Wire `alarm_actions` to an SNS topic ARN that delivers to an on-call system (PagerDuty, OpsGenie) or sends Slack notifications.
-- **Dimensions**: Add a `dimensions` block scoping the alarm to specific EC2 instances or an Auto Scaling Group.
-- **Percentile statistic**: Change `statistic = "Average"` to `extended_statistic = "p99"` for a latency metric to avoid masking tail latency spikes.
-- **`treat_missing_data`**: Set to `"breaching"` so the alarm fires if the monitored resource stops emitting metrics.
-- **KMS encryption**: Add `kms_key_id` for customer-managed key encryption of log data.
-- **Multiple alarms**: Add alarms for `StatusCheckFailed`, `NetworkIn` spikes, and custom application metrics from Log Metric Filters.
-- **Composite alarm**: Add a composite alarm combining CPU, memory, and error rate alarms to reduce alert noise.
-- **Remote state**: Migrate `terraform.tfstate` to an S3 backend with DynamoDB locking.
-- **Longer retention with S3 export**: Override `retention_days` to meet the compliance requirement and configure a subscription filter to export to S3 before expiry.
+A remote state backend with locking (`docs/design-decisions.md`, decision 8), an alarm that watches a named thing and notifies someone (decisions 4 and 5), a retention that matches the workload's rules (decision 3), and an encryption key where the data needs one. The foundation stage leaves these out on purpose and says so.
 
----
+**Q30. How would you run this for several environments?**
 
-**Q33. How would you manage CloudWatch alarms across multiple environments (dev, staging, prod)?**
+One state per environment, the same code, and different values of `environment`, `log_group_name` and `retention_days` by variable file (`docs/setup-guide.md`, Optional section). The log group's default name does not follow the environment, so it needs an override per environment in one Region (`docs/design-decisions.md`, decision 2).
 
-Use environment-specific `tfvars` files to override the default variable values per environment. Each environment maps to an isolated Terraform state file stored in a separate S3 backend path, preventing a plan or apply in dev from touching production state:
+| Setting | `dev` | Production |
+|---|---|---|
+| State | Local file | Remote backend with locking ([Backend Type: s3](https://developer.hashicorp.com/terraform/language/backend/s3)) |
+| `retention_days` | `7` | A listed value that fits the workload |
+| Alarm | No dimension, no action | A dimension and a notification |
 
-```bash
-terraform apply -var-file=dev.tfvars      # state: s3://tf-state/.../dev/
-terraform apply -var-file=staging.tfvars  # state: s3://tf-state/.../staging/
-terraform apply -var-file=prod.tfvars     # state: s3://tf-state/.../prod/
-```
+**Q31. When would you turn the two resources into modules?**
 
-In production, alarm thresholds often need environment-specific tuning — prod may warrant a lower CPU threshold (70%) and shorter evaluation window than dev. Expose these as variables with environment-appropriate defaults in each `tfvars` file rather than hardcoding in `main.tf`.
-
----
-
-**Q34. How would you convert this configuration into a reusable Terraform module?**
-
-Extract the resources into a `modules/cloudwatch-baseline/` directory, expose input variables for the log group name, retention period, alarm threshold, evaluation periods, alarm actions ARN, and environment tag. Callers instantiate the module with:
-
-```hcl
-module "obs_baseline" {
-  source           = "../../modules/cloudwatch-baseline"
-  environment      = "prod"
-  log_group_name   = "/platform/prod"
-  retention_days   = 90
-  cpu_threshold    = 70
-  alarm_action_arn = module.sns_alerts.topic_arn
-}
-```
-
-Output `log_group_name`, `log_group_arn`, and `alarm_name` so consuming modules can reference the resources without hard-coding their values.
-
----
-
-**Q35. What is Terraform state and why should it be in a remote backend for a production observability stack?**
-
-Terraform state maps configuration resources to real-world infrastructure. A local state file cannot be shared between engineers or CI pipelines, provides no locking (allowing two simultaneous applies to corrupt state), and is lost if the machine is destroyed. A remote backend — S3 + DynamoDB — solves all three:
-
-```mermaid
-flowchart TD
-    ENG1[Engineer 1\nterraform apply] --> LOCK[DynamoDB\nState Lock]
-    ENG2[Engineer 2\nterraform apply] --> LOCK
-    LOCK -->|Acquired| S3[S3 Backend\nterraform.tfstate]
-    LOCK -->|Rejected - locked| ENG2
-    S3 -->|Versioning enabled| HIST[State History\nrollback capability]
-```
-
-For an observability stack that manages alarms and log groups across multiple environments, local state is a significant operational risk — losing it means re-importing every resource.
+When a second log group or a set of alarms appears. With two resources that share nothing, one file is the clearer form (`docs/design-decisions.md`, decision 1).
 
 ---
 
 ## DevOps and Platform Engineering
 
-**Q36. How would you integrate CloudWatch baseline provisioning into a CI/CD pipeline?**
+**Q32. How would a pipeline apply this safely?**
 
-A typical pipeline for infrastructure changes:
+Plan in one job, keep the plan file as an artifact, review it, and apply that file in a later job, without interactive prompts ([Running Terraform in automation](https://developer.hashicorp.com/terraform/tutorials/automation/automate-terraform)). The scripts of deployment-01 did the same by hand: `terraform apply -input=false -no-color` with the saved plan (evidence section 1, block APPLY).
 
-1. **PR trigger**: `terraform fmt -check` and `terraform validate` on every pull request
-2. **Plan stage**: `terraform plan -out=tfplan` — output saved as a pipeline artefact for review
-3. **Approval gate**: mandatory human approval or automated policy check (Sentinel/OPA) before apply
-4. **Apply stage**: `terraform apply tfplan` — exactly what was reviewed is applied
-5. **Post-apply verification**: `aws cloudwatch describe-alarms` and `aws logs describe-log-groups` to confirm resources exist and match expected state
+**Q33. How was the cleanup proven?**
 
-```mermaid
-flowchart TD
-    PR[Pull Request] --> FMT[terraform fmt -check]
-    FMT --> VAL[terraform validate]
-    VAL --> PLAN[terraform plan -out=tfplan\nartefact saved]
-    PLAN --> GATE[Approval gate\nhuman review or Sentinel/OPA]
-    GATE -->|Approved| APPLY[terraform apply tfplan]
-    GATE -->|Rejected| FAIL[Pipeline blocked]
-    APPLY --> VERIFY[aws cloudwatch describe-alarms\naws logs describe-log-groups]
-```
-
----
-
-**Q37. How does CloudWatch fit into the broader observability stack alongside Prometheus and Grafana?**
-
-CloudWatch is AWS-native and requires no infrastructure management, making it the default starting point for AWS workloads. Prometheus is better suited for high-cardinality metrics from containerised workloads (Kubernetes) and custom application instrumentation. Grafana provides richer visualisation and cross-source dashboards. A production observability stack often uses all three:
-
-| Layer | Tool | Strength |
-|-------|------|----------|
-| AWS infrastructure metrics | CloudWatch | Native, no setup, powers Alarms and Auto Scaling |
-| Application / container metrics | Prometheus | High cardinality, flexible PromQL |
-| Unified visualisation | Grafana | Multi-source dashboards, alerting, team sharing |
-| Distributed tracing | AWS X-Ray | Request-level tracing across AWS services |
-
-CloudWatch Metrics can be ingested by Amazon Managed Grafana or a self-hosted Grafana instance using the CloudWatch data source plugin, unifying both layers in a single dashboard.
-
----
-
-**Q38. What is CloudWatch-based auto-remediation and how would you implement a closed-loop response when a CPU alarm fires?**
-
-Wire `alarm_actions` on the metric alarm to an SNS topic, and subscribe a Lambda function to the topic. The Lambda receives the alarm state change event and takes a remediation action — triggering Auto Scaling, restarting a service via SSM Run Command, or posting to Slack.
+By the account's own answers after the destroy, each name by its own call: the log group absent, the alarm absent, and the local state empty (evidence section 4, block CLEANUP). The destroy removed the same 2 addresses the state listed after the apply (evidence section 4, block DESTROY).
 
 ```mermaid
 flowchart LR
-    ALARM[CloudWatch Alarm\nhigh-cpu → ALARM] -->|alarm_actions| SNS[SNS Topic]
-    SNS --> LAMBDA[Lambda Function\nremediate-high-cpu]
-    LAMBDA --> SSM[SSM Run Command\nrestart application]
-    LAMBDA --> SLACK[Slack Webhook\nincident notification]
-    LAMBDA --> ASG[Auto Scaling\nscale-out trigger]
+    D["terraform destroy<br/>2 destroyed"] --> L["describe-log-groups:<br/>name absent"]
+    D --> A["describe-alarms:<br/>name absent"]
+    L --> P["Cleanup: PASS"]
+    A --> P
 ```
 
-The Lambda receives the full alarm payload — alarm name, state, reason, and the triggering metric value. This pattern enables closed-loop automation without human intervention for well-understood failure modes, and is preferable to email-only notifications for high-severity production incidents.
+**Q34. How would you keep log cost under control across many teams?**
 
----
-
-**Q39. What is the difference between CloudWatch and AWS X-Ray, and how would you use them together?**
-
-CloudWatch covers the **metrics and logs** dimension of observability — it tells you that CPU is high or that error rate is elevated. **X-Ray** covers the **distributed tracing** dimension — it traces individual requests across microservices, identifies which downstream service introduced latency, and shows the call graph of a failing request. Together they form a complete observability posture:
-
-| Concern | Tool | What it answers |
-|---------|------|----------------|
-| Is something wrong? | CloudWatch Alarms | CPU > 80%, error count > threshold |
-| What is wrong? | CloudWatch Logs Insights | Which error messages are appearing? |
-| Where is the bottleneck? | AWS X-Ray | Which service in the call chain added 2 seconds? |
-
-A practical integration: a CloudWatch Alarm fires on high p99 latency → an engineer opens X-Ray Service Map to identify which downstream dependency introduced the latency spike → opens Logs Insights to inspect the specific log events from that service during the incident window.
-
----
-
-**Q40. How would you use CloudWatch to support an Auto Scaling policy for an EC2-backed application?**
-
-A CloudWatch metric alarm is the trigger mechanism for both step scaling and target tracking Auto Scaling policies. The alarm monitors a metric (CPU utilisation, request count, custom application metric) and when it transitions to `ALARM` state, the Auto Scaling Group executes the associated scaling action.
-
-In Terraform, wire an `aws_autoscaling_policy` to an `aws_cloudwatch_metric_alarm` via the `alarm_actions` attribute:
-
-```hcl
-resource "aws_cloudwatch_metric_alarm" "scale_out" {
-  alarm_name          = "${var.environment}-scale-out"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "CPUUtilization"
-  namespace           = "AWS/EC2"
-  period              = 120
-  statistic           = "Average"
-  threshold           = 70
-  dimensions = {
-    AutoScalingGroupName = aws_autoscaling_group.app.name
-  }
-  alarm_actions = [aws_autoscaling_policy.scale_out.arn]
-}
-```
-
-For most stateless application tiers, **target tracking** scaling policies (which manage their own CloudWatch alarms internally) are simpler to operate than manually wired step scaling alarms, as they continuously adjust capacity to maintain the target metric value without requiring threshold tuning.
+Set a retention on every log group, as this code does (`docs/design-decisions.md`, decision 3), and consider an account-level retention policy, which sets the retention for the log groups it applies to ([Working with log groups and log streams](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html)). Tag every log group with its project, as `provider.tf` does, so that cost can be traced.

@@ -1,0 +1,166 @@
+Evidence file cloudwatch-baseline-deployment-01.txt
+Project T2-AWS-06 cloudwatch-baseline. Every line below was produced by deployment-01 of this project.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>, also inside the ARN of the log group and the ARN of the alarm, on command lines as in answers.
+Not masked: the name of the log group, the name of the alarm and the name of the test log stream, which the project's own code and this file give.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+Two commands take a file: the write of the test event and the read of check B3. Each file holds a time, so the file is named and described
+in words and its time is not printed. This file holds no date and no time of day.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color cloudwatch-baseline-deployment-01.tfplan
+Apply complete! Resources: 2 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 2, from terraform state list:
+  aws_cloudwatch_log_group.platform
+  aws_cloudwatch_metric_alarm.high_cpu
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+alarm_name = "dev-high-cpu"
+log_group_arn = "arn:aws:logs:us-east-1:<AWS_ACCOUNT_ID>:log-group:/platform/application"
+log_group_name = "/platform/application"
+-- END BLOCK --
+-- BLOCK FIXTURE --
+one log stream and one log event, made after the apply and removed with the log group by the destroy
+the script ran the write of the event inside the folder that holds the file event.json
+event.json holds one event: the message of block B1 and, as its time, the moment the script ran
+$ aws logs create-log-stream --log-group-name /platform/application --log-stream-name plat-test-fixture
+(the command prints nothing when it succeeds)
+$ aws logs put-log-events --log-group-name /platform/application --log-stream-name plat-test-fixture --log-events file://event.json --query rejectedLogEventsInfo --output json
+null
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws logs describe-log-groups --log-group-name-prefix /platform/application --query 'logGroups[?logGroupName==`"/platform/application"`].{name:logGroupName,retentionInDays:retentionInDays}' --output json
+[
+    {
+        "name": "/platform/application",
+        "retentionInDays": 7
+    }
+]
+result: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws logs list-tags-for-resource --resource-arn arn:aws:logs:us-east-1:<AWS_ACCOUNT_ID>:log-group:/platform/application --query tags --output json
+{
+    "Project": "tier2-cloudwatch-baseline",
+    "ManagedBy": "terraform",
+    "Tier": "tier2",
+    "Name": "/platform/application"
+}
+result: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws cloudwatch describe-alarms --alarm-names dev-high-cpu --alarm-types MetricAlarm --query 'MetricAlarms[0].{AlarmName:AlarmName,MetricName:MetricName,Namespace:Namespace,Statistic:Statistic,Period:Period,EvaluationPeriods:EvaluationPeriods,ComparisonOperator:ComparisonOperator,Threshold:Threshold,Dimensions:Dimensions,AlarmActions:AlarmActions,OKActions:OKActions,InsufficientDataActions:InsufficientDataActions,TreatMissingData:TreatMissingData}' --output json
+{
+    "AlarmName": "dev-high-cpu",
+    "MetricName": "CPUUtilization",
+    "Namespace": "AWS/EC2",
+    "Statistic": "Average",
+    "Period": 120,
+    "EvaluationPeriods": 2,
+    "ComparisonOperator": "GreaterThanThreshold",
+    "Threshold": 80.0,
+    "Dimensions": [],
+    "AlarmActions": [],
+    "OKActions": [],
+    "InsufficientDataActions": [],
+    "TreatMissingData": "missing"
+}
+count of dimensions: 0
+count of actions, all three kinds together: 0
+missing-data setting: missing
+result: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws cloudwatch list-tags-for-resource --resource-arn arn:aws:cloudwatch:us-east-1:<AWS_ACCOUNT_ID>:alarm:dev-high-cpu --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "dev-high-cpu"
+    ],
+    [
+        "Project",
+        "tier2-cloudwatch-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+result: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+$ aws logs get-log-events --log-group-name /platform/application --log-stream-name plat-test-fixture --start-from-head --query 'events[].message' --output json
+[
+    "PLAT T2-AWS-06 cloudwatch-baseline: the test event of the test fixture."
+]
+log stream: plat-test-fixture
+message written: PLAT T2-AWS-06 cloudwatch-baseline: the test event of the test fixture.
+message read: PLAT T2-AWS-06 cloudwatch-baseline: the test event of the test fixture.
+the message read equals the message written: yes
+events in the stream: 1; write attempts of this script in all its runs: 1
+reads made until this answer: 1
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+$ aws cloudwatch describe-alarms --alarm-names dev-high-cpu --alarm-types MetricAlarm --query 'MetricAlarms[0].{StateValue:StateValue,StateReason:StateReason}' --output json
+{
+    "StateValue": "INSUFFICIENT_DATA",
+    "StateReason": "Unchecked: Initial alarm creation"
+}
+the state was read; it was not set by hand
+expected for this alarm in this account: INSUFFICIENT_DATA (no dimension, no instance with detailed monitoring)
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+$ aws cloudwatch get-metric-statistics --cli-input-json file://b3-request.json --query 'length(Datapoints)' --output json
+0
+the request file names: namespace AWS/EC2, metric CPUUtilization, statistic Average, period 120 seconds, no dimension,
+and as its time range the hour that ended when the script ran
+count of data points: 0
+result of B3: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+the destroy script ran the commands of this block after one typed yes given to the script
+the log streams of the log group, read before the destroy; the test stream and its event are removed with the log group:
+$ aws logs describe-log-streams --log-group-name /platform/application --query 'logStreams[].logStreamName' --output json
+[
+    "plat-test-fixture"
+]
+then the destroy:
+$ terraform destroy -input=false -no-color -auto-approve
+Destroy complete! Resources: 2 destroyed.
+resource addresses in the state directly before the destroy, 2, from terraform state list:
+  aws_cloudwatch_log_group.platform
+  aws_cloudwatch_metric_alarm.high_cpu
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource, and the log group and the alarm were both read as absent
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each check is one read-only call to the account after the destroy; a name that is not in the answer is absent
+$ aws logs describe-log-groups --log-group-name-prefix /platform/application --query 'logGroups[].logGroupName' --output json
+$ aws cloudwatch describe-alarms --alarm-names dev-high-cpu --alarm-types MetricAlarm CompositeAlarm --query '[MetricAlarms[].AlarmName, CompositeAlarms[].AlarmName][]' --output json
+the log group /platform/application: absent
+the alarm dev-high-cpu: absent
+the local state lists no resource: yes
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent at the first read and were repeated until they were: none
+result of the cleanup: PASS, nothing of this deployment is left
+-- END BLOCK --
