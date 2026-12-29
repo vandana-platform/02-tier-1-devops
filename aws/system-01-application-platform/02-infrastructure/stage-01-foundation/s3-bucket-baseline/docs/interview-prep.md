@@ -1,522 +1,371 @@
-# Interview Questions — S3 Bucket Baseline
+# Interview Questions: S3 Bucket Baseline
 
-DevOps-level interview questions covering the concepts demonstrated in this project. Questions are grouped by topic and progress from foundational to advanced.
+DevOps-level interview questions on Amazon S3 versioning, public access and default encryption, built on this project's Terraform code and on what its deployment showed. Questions are grouped by topic and progress from foundational to advanced.
 
----
-
-## Terraform Core Concepts
-
-**Q1. What is the purpose of `terraform init` and what does it do under the hood?**
-
-`terraform init` initialises the working directory by downloading provider plugins defined in `versions.tf`, setting up the backend, and creating the `.terraform.lock.hcl` file. It must be run before any other Terraform command. The lock file pins exact provider binary checksums so that every subsequent `init` on any machine installs the identical provider version.
+An answer about this project names what it rests on: a code file, a decision in `docs/design-decisions.md`, or a section of the evidence file `docs/evidence/s3-bucket-baseline-deployment-01.txt`. A statement about how AWS or Terraform behaves links the official page it comes from.
 
 ---
 
-**Q2. What is the difference between `terraform plan` and `terraform apply`?**
+## Foundational S3 Concepts
 
-`terraform plan` performs a dry run — it reads current state and queries the AWS API to compute what changes would be made, but makes no modifications. `terraform apply` executes those changes. Running `plan -out=tfplan` followed by `apply tfplan` guarantees that exactly what was reviewed gets applied, which is critical in CI/CD pipelines.
+**Q1. What is a general purpose bucket, and what does this project create?**
 
-**Terraform Workflow**
+A bucket is the container for objects in Amazon S3. This project creates one general purpose bucket and two settings on it: versioning and the public access block, each a resource block of its own in `main.tf`. It creates no object. The deployment listed exactly these three addresses in the state (evidence section 1, block APPLY).
+
+---
+
+**Q2. What are the rules for a bucket name?**
+
+A name is 3 to 63 characters long, holds only lowercase letters, numbers, periods and hyphens, and begins and ends with a letter or a number. It must be unique across all AWS accounts in all Regions of a partition, and it cannot be changed after the bucket is created ([General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)). This project takes the name from the variable `bucket_name`, whose default follows those rules (`docs/design-decisions.md`, decision 5).
+
+---
+
+**Q3. A bucket name is unique in a partition. What does that mean for this code?**
+
+That the default in `variables.tf` can be in use only once, by whoever creates it first. A reader has to pass a name with `-var`. It also means a name is not reserved: after a destroy, another account can create a bucket of the old name and receive requests meant for the deleted one ([Deleting a general purpose bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/delete-bucket.html)). AWS therefore recommends to empty the bucket and keep it where the name matters ([General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)).
+
+---
+
+**Q4. What does a new bucket have without any setting in the code?**
+
+Three things that matter here. It allows no public access by default ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). Its new objects are encrypted with SSE-S3 ([Configuring default encryption](https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-bucket-encryption.html)). And it is unversioned ([Retaining multiple versions of objects with S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html)). The first two protect the content from others; the third means that an overwrite or a delete is final. That is why the code spends a resource on versioning and none on encryption (`docs/design-decisions.md`, decisions 1 and 3).
+
+| Setting | Without any code | In this project | Evidence |
+|---|---|---|---|
+| Versioning | Unversioned | `Enabled`, declared | Section 2, block I3 |
+| Public access block | No public access by default, and users can change that | All four settings on, declared | Section 2, block I2 |
+| Encryption of new objects | SSE-S3 | SSE-S3, not declared | Section 2, block I4 |
+| Bucket policy | None | None | Section 2, block I6 |
+
+---
+
+**Q5. What does this project cost while it exists?**
+
+An empty bucket stores nothing, so what remains is requests. The rates the deployment was planned with, and their source, are in `docs/setup-guide.md`, step 10. The point an interviewer wants is another one: with versioning on, each version is stored and charged as a whole object, so three versions of an object are charged as three objects ([Retaining multiple versions of objects with S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html)). The size a plain listing shows is then not the size on the bill.
+
+---
+
+## Versioning
+
+**Q6. Which states can a bucket be in, and can versioning be turned off?**
+
+Three: unversioned, which is the default, versioning-enabled and versioning-suspended. Once enabled, a bucket never returns to unversioned; it can only be suspended ([Retaining multiple versions of objects with S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html)). Terraform follows that: destroying the `aws_s3_bucket_versioning` resource suspends versioning on the bucket ([aws_s3_bucket_versioning](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/s3_bucket_versioning)). So enabling it is a one-way decision for the life of a bucket (`docs/design-decisions.md`, decision 1).
+
+**The States of a Bucket**
 
 ```mermaid
 flowchart LR
-    A[terraform init] --> B[terraform plan]
-    B --> C{Review diff}
-    C -->|Approve| D[terraform apply]
-    C -->|Revise| E[Update config]
-    E --> B
-    D --> F[Infrastructure live]
-    F --> G[terraform destroy]
+    U[Unversioned, the default] -->|enable| E[Versioning-enabled]
+    E -->|suspend| S[Versioning-suspended]
+    S -->|enable| E
 ```
 
 ---
 
-**Q3. What does `~> 5.0` mean in the AWS provider version constraint?**
+**Q7. What happens when an object is overwritten in this bucket?**
 
-The `~>` (pessimistic constraint) operator allows only patch and minor version upgrades within the specified minor version. `~> 5.0` permits `5.0.x`, `5.1.x`, `5.99.x`, but not `6.0.0`. This prevents breaking changes from a major version bump while still receiving bug fixes automatically.
-
----
-
-**Q4. What is the `.terraform.lock.hcl` file and should it be committed to version control?**
-
-It records the exact provider versions and SHA-256 checksums selected by `terraform init`. **Yes, it should be committed.** Committing it ensures all developers and CI pipelines use the identical provider binary, preventing "works on my machine" issues caused by provider version drift.
+The upload becomes a new version with its own version ID, and the old version stays ([Retaining multiple versions of objects with S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html)). In deployment-01 the same key was uploaded twice. A plain read then gave the second file, 75 bytes, and a read with the first version ID still gave the first file, 74 bytes, each equal to its file byte for byte (evidence section 3, block B2).
 
 ---
 
-**Q5. What is Terraform state and why is it important?**
+**Q8. What does a delete do, and what is a delete marker?**
 
-Terraform state (`terraform.tfstate`) maps your configuration resources to real-world infrastructure. Terraform uses it to determine what exists, what needs to change, and what should be destroyed. Without state, Terraform cannot track drift or perform incremental updates — it would attempt to recreate all resources on every apply.
+It depends on whether the request names a version. A delete with only the key creates a delete marker over the current version, and the object disappears from the bucket while its versions stay. A delete with a version ID deletes that version ([Deleting Amazon S3 objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjects.html)). In deployment-01 the delete without an ID answered `true` for the delete marker, and the next read was refused with `NoSuchKey` (evidence section 3, block B3).
 
-**Terraform State and Drift Detection**
+**Two Kinds of Delete**
 
 ```mermaid
 flowchart TD
-    CFG[HCL Configuration] --> PLAN[terraform plan]
-    STATE[terraform.tfstate\ncurrent state] --> PLAN
-    AWS[AWS API\nlive state] --> PLAN
-    PLAN --> DIFF{Drift detected?}
-    DIFF -->|Yes| APPLY[terraform apply]
-    DIFF -->|No| NOOP[No changes needed]
-    APPLY --> STATE
-    APPLY --> AWS
+    D[Delete request] --> Q{Names a version ID?}
+    Q -->|no| M[Delete marker becomes the current version]
+    M --> K[Read answers NoSuchKey, all versions kept]
+    Q -->|ID of a version| P[That version is gone for good]
+    Q -->|ID of a delete marker| B[The object reappears]
 ```
 
 ---
 
-**Q6. Why is it recommended to use a remote backend for Terraform state in a team environment?**
+**Q9. A colleague deleted an object by mistake. How do you bring it back?**
 
-A local state file cannot be shared, provides no locking (allowing two engineers to apply simultaneously and corrupt state), and is lost if the machine is destroyed. A remote backend — such as S3 + DynamoDB — solves all three: state is centralised, DynamoDB provides distributed locking, and S3 provides durability and versioning for the state file itself.
-
----
-
-**Q7. What is `terraform output` used for?**
-
-It reads and displays the values declared in `outputs.tf` from the current state file. Outputs allow downstream Terraform modules, CI/CD pipelines, or application configuration scripts to consume infrastructure values (such as a bucket name or ARN) without hard-coding them.
+Find the delete marker and delete it by its own version ID; the object then reappears ([Deleting Amazon S3 objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjects.html)). Deployment-01 did exactly this: the marker's version ID was given to a second delete, and the plain read that follows returned the second file again, byte for byte (evidence section 3, block B3). The commands are in section 4 of `docs/troubleshooting.md`. If the colleague deleted a version by its ID, nothing brings it back ([Deleting object versions from a versioning-enabled bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)).
 
 ---
 
-**Q8. What is `terraform destroy` used for and what precautions apply to S3 buckets?**
+**Q10. Why did the deployment wait 15 minutes before it wrote the first object?**
 
-`terraform destroy` tears down all resources managed by the configuration. For S3 specifically, the operation will fail if the bucket is non-empty unless `force_destroy = true` is set on the bucket resource — this is a safety guard against accidental data deletion. In production, access to `destroy` should be restricted via IAM or pipeline controls, and `force_destroy` should never be enabled to prevent irreversible loss of versioned objects.
-
----
-
-## S3 Bucket Architecture
-
-**Q9. Why does the project use four separate Terraform resources instead of a single `aws_s3_bucket` block with inline sub-resources?**
-
-AWS provider v4 deprecated inline sub-resource blocks (e.g., `versioning {}`, `server_side_encryption_configuration {}`) to resolve configuration conflicts when the same bucket is managed by multiple configurations. Separate resources follow the single-responsibility principle, allow Terraform to plan each concern independently, and produce cleaner pull request diffs.
+Because AWS recommends it. After versioning is enabled on a bucket for the first time, the change can take up to 15 minutes to reach all of Amazon S3, and reads of new objects may answer 404 `NoSuchKey` in that time ([Enabling versioning on buckets](https://docs.aws.amazon.com/AmazonS3/latest/userguide/manage-versioning-examples.html)). A check that fails for that reason would look like a fault of the bucket. The inspections do not write, so they do not have to wait (`docs/setup-guide.md`, steps 7 and 8). The provider's page draws the same conclusion for code: do not enable versioning and create an important object in one configuration ([aws_s3_bucket_versioning](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/s3_bucket_versioning)).
 
 ---
 
-**Q10. How does Terraform know the order in which to create the four S3 resources?**
+**Q11. What happens to objects that were in a bucket before versioning was enabled?**
 
-Through implicit dependencies. `aws_s3_bucket_versioning`, `aws_s3_bucket_server_side_encryption_configuration`, and `aws_s3_bucket_public_access_block` all reference `aws_s3_bucket.platform_baseline_bucket.id`. Terraform builds a dependency graph and ensures the base bucket is created first before applying the sub-configurations.
-
-**S3 Bucket Resource Dependency Graph**
-
-```mermaid
-graph TD
-    BUCKET[aws_s3_bucket\nplatform_baseline_bucket]
-    BUCKET -->|.id reference| VER[aws_s3_bucket_versioning]
-    BUCKET -->|.id reference| ENC[aws_s3_bucket_server_side_encryption_configuration]
-    BUCKET -->|.id reference| PAB[aws_s3_bucket_public_access_block]
-```
+They do not change. They have the version ID `null`, and from the next change on they get versions like any other object ([Retaining multiple versions of objects with S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html)). In this project the question does not arise, because `main.tf` declares versioning together with the bucket and no object is written before both exist.
 
 ---
 
-**Q11. What is the `force_destroy` attribute on `aws_s3_bucket` and when would you use it?**
+**Q12. Versions pile up. What do you do about it?**
 
-`force_destroy = true` instructs Terraform to delete all objects (including all versions and delete markers) before destroying the bucket. Without it, Terraform will fail to destroy a non-empty bucket. It is appropriate in non-production or demo environments but should be absent in production to prevent accidental data loss.
-
----
-
-**Q12. What are the constraints on S3 bucket names and why does naming matter at the platform level?**
-
-S3 bucket names must be globally unique across all AWS accounts and regions, 3–63 characters, lowercase alphanumeric and hyphens only, no underscores, no IP address format, and cannot begin or end with a hyphen. At the platform level, a consistent naming convention — for example `<org>-<env>-<purpose>-<region>` — aids searchability, prevents collisions when the same module is deployed across environments, and makes cost allocation by bucket straightforward in billing reports.
+Add a lifecycle rule. `NoncurrentVersionExpiration` permanently removes versions that are no longer current, and what it removes cannot be recovered ([Deleting object versions from a versioning-enabled bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)). So the number of days is a decision about how far back a mistake can be undone. This project has no such rule, on purpose and with its cost named (`docs/design-decisions.md`, decision 11); an example is in section 4 of `docs/troubleshooting.md`.
 
 ---
 
-## S3 Versioning and Lifecycle Management
+**Q13. Is versioning a backup?**
 
-**Q13. What does enabling S3 versioning mean for object storage behaviour?**
-
-Once enabled, every `PUT` operation creates a new version of the object rather than overwriting it. A `DELETE` operation inserts a delete marker instead of permanently removing the object. All previous versions remain accessible by specifying the `VersionId`. Versioning cannot be fully disabled once enabled — it can only be suspended, which stops creating new versions but retains existing ones.
-
-**S3 Versioning Behavior**
-
-```mermaid
-flowchart TD
-    PUT[PUT object.txt] --> VER{Versioning enabled?}
-    VER -->|No| OVR[Overwrite — previous data lost]
-    VER -->|Yes| NEWV[New version created\nVersionId: xyz123]
-    NEWV --> PREV[Previous version retained\nVersionId: abc456]
-
-    DEL[DELETE object.txt] --> VER2{Versioning enabled?}
-    VER2 -->|No| GONE[Object permanently deleted]
-    VER2 -->|Yes| DM[Delete marker inserted\nVersionId: del789]
-    DM --> STILL[All versions still accessible\nvia VersionId]
-```
+No. It protects against an overwrite and a simple delete in the same bucket, and both were shown to be undone (evidence section 3, blocks B2 and B3). It does not protect against somebody who may delete versions by their ID, which is permanent ([Deleting object versions from a versioning-enabled bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)), nor against the loss of the bucket. AWS names S3 Object Lock against deletion and replication for a copy in another Region, and replication needs versioning on both buckets ([Security best practices for Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html)). Versioning is the ground those two stand on.
 
 ---
 
-**Q14. What are the storage cost implications of enabling versioning, and how can they be managed?**
+## Public Access and Encryption
 
-Every version of every object consumes storage and incurs costs. Over time, accumulated versions can significantly increase the bill. This is managed via **S3 Lifecycle policies** that expire non-current versions after a defined number of days or limit the number of retained non-current versions.
+**Q14. What do the four Block Public Access settings do?**
+
+Two are about access control lists and two about policies ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). This project turns all four on in `main.tf`.
+
+| Setting | When it is on | Evidence |
+|---|---|---|
+| `BlockPublicAcls` | Calls that set a public ACL fail | Section 2, block I2 |
+| `IgnorePublicAcls` | Public ACLs that exist are ignored | Section 2, block I2 |
+| `BlockPublicPolicy` | A bucket policy that allows public access is rejected | Section 2, block I2 |
+| `RestrictPublicBuckets` | A bucket with a public policy is open only to AWS service principals and authorized users of the owner's account | Section 2, block I2 |
 
 ---
 
-**Q15. What is the difference between versioning `Enabled`, `Suspended`, and never-enabled?**
+**Q15. A new bucket is private by default. Why set the four settings at all?**
 
-| State | Behaviour |
-|-------|-----------|
-| Never enabled | Single version per key; overwrites and deletes are permanent |
-| Enabled | All versions retained; deletes create delete markers |
-| Suspended | No new versions created; existing versions remain; new objects get a `null` version ID |
+Because the default says how a bucket starts, not how it stays. AWS adds in the same place that users can modify policies or permissions to allow public access ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). The settings turn "nobody has opened it" into "it cannot be opened without changing this first". There is a second reason in the code: each argument of the Terraform resource defaults to `false` when it is left out ([aws_s3_bucket_public_access_block](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/s3_bucket_public_access_block)), so all four are written out (`docs/design-decisions.md`, decision 2).
 
 ---
 
-**Q16. How would you implement an S3 Lifecycle policy in Terraform to manage version retention?**
+**Q16. The settings exist for the bucket and for the account. Which one wins?**
 
-Lifecycle rules are a separate resource — `aws_s3_bucket_lifecycle_configuration` — following the same separation-of-concerns pattern as versioning and encryption:
+The stricter one. Amazon S3 applies the most restrictive combination of the settings of the access point, the bucket and the account ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). This code sets the bucket's settings only. AWS recommends all four for the account as well, which is the first mitigation of decision 2 in `docs/design-decisions.md`.
 
-```hcl
-resource "aws_s3_bucket_lifecycle_configuration" "retention" {
-  bucket = aws_s3_bucket.platform_baseline_bucket.id
+---
 
-  rule {
-    id     = "expire-noncurrent-versions"
-    status = "Enabled"
+**Q17. The anonymous read answered 403. What exactly does that prove?**
 
-    noncurrent_version_transition {
-      noncurrent_days = 30
-      storage_class   = "STANDARD_IA"
-    }
+That a stranger could not read an object that was there. The check read the object with credentials first, through the AWS CLI, and asked for the same object by a plain HTTPS request without credentials directly after it: status 403, error code `AccessDenied` (evidence section 3, block B4). It does not prove which setting refused it. The bucket has no policy that would allow the read (evidence section 2, block I6), and the public access block is on as well (evidence section 2, block I2). Saying what a test does not prove is part of the answer.
 
-    noncurrent_version_expiration {
-      noncurrent_days = 90
-    }
-
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 7
-    }
-  }
-}
-```
-
-Common rules include transitioning non-current versions to `STANDARD_IA` or `GLACIER` to reduce cost, expiring non-current versions after a defined retention period, and aborting incomplete multipart uploads to prevent orphaned partial uploads from accumulating.
-
-**S3 Lifecycle Policy Processing**
+**What Check B4 Compares**
 
 ```mermaid
 flowchart LR
-    NEW[Object uploaded\ncurrent version] -->|Newer PUT replaces it| NC[Non-current version]
-    NC -->|30 days| IA[Transition to STANDARD_IA\nlower storage cost]
-    IA -->|90 days| EXP[Expire and delete]
-
-    MPU[Incomplete multipart\nupload] -->|7 days| ABORT[Abort and delete\nno orphaned data]
+    O[One object, one key] --> A[Read with credentials]
+    O --> B[Read with no credentials]
+    A --> R1[75 bytes returned]
+    B --> R2[403 AccessDenied]
 ```
 
 ---
 
-## S3 Security and Encryption
+**Q18. Is the content encrypted, although the code says nothing about it?**
 
-**Q17. What is the difference between SSE-S3, SSE-KMS, and SSE-C?**
+Yes. Amazon S3 applies SSE-S3 as the base level of encryption to every bucket and encrypts all new objects ([Configuring default encryption](https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-bucket-encryption.html)). The deployment did not take that on trust: the bucket's default read back as `AES256` (evidence section 2, block I4), and each upload answered `AES256` (evidence section 3, blocks B1 and B2). Leaving the block out of `main.tf` is decision 3 of `docs/design-decisions.md`.
 
-| Type | Key management | Use case |
-|------|---------------|---------|
-| SSE-S3 (AES-256) | AWS manages keys entirely | General baseline; no compliance key requirements |
-| SSE-KMS | AWS KMS manages CMKs; customer controls key policy | Audit trails, cross-account access, HIPAA/PCI |
-| SSE-C | Customer provides key per request | Customer retains full key ownership; no AWS key storage |
+---
 
-**S3 Server-Side Encryption Evaluation**
+**Q19. SSE-S3, SSE-KMS or SSE-C: how do you choose?**
+
+By who has to control the key. SSE-S3 is the default and needs nothing. SSE-KMS gives control over key rotation and access grants, at the price of AWS KMS charges and request quotas ([Configuring default encryption](https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-bucket-encryption.html)). SSE-C brings the key with each request, and new general purpose buckets reject it unless it is enabled on purpose ([Blocking or unblocking SSE-C for a general purpose bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/blocking-unblocking-s3-c-encryption-gpb.html)).
+
+| | SSE-S3 | SSE-KMS | SSE-C |
+|---|---|---|---|
+| Key managed by | Amazon S3 | You, in AWS KMS | You, per request |
+| Can be the bucket's default | Yes | Yes | No |
+| On a new bucket | On | Has to be set | Blocked |
+| In this project | Yes, by default | No | Blocked (evidence section 2, block I4) |
+
+---
+
+**Q20. Why does the project not use ACLs?**
+
+Because they are off. ACLs are disabled for new buckets by default ([Security best practices for Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html)), and a request that sets one then fails with status 400 and `AccessControlListNotSupported` ([Object Ownership: Troubleshooting](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-ownership-error-responses.html)). `main.tf` declares nothing that would turn them on. The two ACL settings of the public access block stay on all the same: they cost nothing and would matter if somebody enabled ACLs later (`docs/design-decisions.md`, decision 2).
+
+---
+
+## Terraform Patterns
+
+**Q21. Why are versioning and the public access block separate resources?**
+
+Because the inline form is on its way out. The `versioning` argument of `aws_s3_bucket` is deprecated, and the provider names `aws_s3_bucket_versioning` in its place ([aws_s3_bucket](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/s3_bucket)). The split also shows in a plan: a change of versioning appears under its own address and not inside a change of the bucket (`docs/design-decisions.md`, decision 6).
+
+---
+
+**Q22. How does Terraform know the order of the three resources?**
+
+From the references. Both settings take their `bucket` argument from the bucket's `id` in `main.tf`, so the bucket comes first. HashiCorp recommends such expression references over `depends_on` where they are possible ([depends_on reference](https://developer.hashicorp.com/terraform/language/meta-arguments/depends_on)). The two settings do not refer to each other, so nothing orders them.
+
+**Dependencies in `main.tf`**
 
 ```mermaid
 flowchart TD
-    PUT[PUT request] --> HDR{Encryption header\nin request?}
-    HDR -->|No header| DEF[Bucket default applies\nSSE-S3 or SSE-KMS]
-    HDR -->|SSE-S3| S3K[AES-256\nAWS-managed key]
-    HDR -->|SSE-KMS| KMS[CMK in AWS KMS\nCloudTrail audit log]
-    HDR -->|SSE-C| CUST[Customer-provided key\nnot stored by AWS]
-    DEF --> STORED[Object stored encrypted on disk]
-    S3K --> STORED
-    KMS --> STORED
-    CUST --> STORED
-
-    GET[GET request] --> DEC{Encryption type?}
-    DEC -->|SSE-S3 or SSE-KMS| AUTO[Transparent decrypt\nno client action needed]
-    DEC -->|SSE-C| KREQ[Client must supply key\nwith every GET request]
+    B[aws_s3_bucket.platform_baseline_bucket] --> V[aws_s3_bucket_versioning.platform_baseline_bucket]
+    B --> P[aws_s3_bucket_public_access_block.platform_baseline_bucket]
 ```
 
 ---
 
-**Q18. If a bucket has a default encryption rule set, what happens when a client uploads an object with a different encryption header?**
+**Q23. How are tags applied, and what did the deployed bucket carry?**
 
-The client-specified header takes precedence. The default encryption rule applies only when no encryption header is included in the `PUT` request. This means a well-configured application can use SSE-KMS with a specific CMK even if the bucket default is SSE-S3.
-
----
-
-**Q19. Does enabling server-side encryption affect how you read objects from S3?**
-
-No. Decryption is transparent — S3 decrypts the object automatically when it is downloaded by an authorised principal. The client does not need to provide a decryption key (for SSE-S3 and SSE-KMS). Only SSE-C requires the client to supply the key on every read request.
+Three tags come from `default_tags` in `provider.tf`: `Project`, `Tier` and `ManagedBy`. The bucket adds its own `Name` in `main.tf`. A tag on the resource overwrites a default tag with the same key ([aws_s3_bucket](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/s3_bucket)). The bucket carried exactly those four (evidence section 2, block I5). The two settings have no `tags` argument in `main.tf`, so a search by tag finds the bucket and nothing else (`docs/design-decisions.md`, decision 8).
 
 ---
 
-**Q20. How do you enforce HTTPS-only access to an S3 bucket using a bucket policy?**
+**Q24. The apply command of the deployment has no `-var`. Why does yours need one only at the plan?**
 
-A bucket policy with a `Deny` statement on `aws:SecureTransport = false` blocks all HTTP requests:
+The deployment used the default name, so it needed none (evidence section 1, block APPLY). With another name, the name is given when the plan is made. A saved plan holds the final result of the planning options, and no further planning options can be given with it ([terraform apply](https://developer.hashicorp.com/terraform/cli/commands/apply)). `terraform destroy` is different: it accepts no plan file ([terraform destroy](https://developer.hashicorp.com/terraform/cli/commands/destroy)), so the name is given to it again (`docs/setup-guide.md`, steps 5, 6 and 10).
 
-```json
-{
-  "Effect": "Deny",
-  "Principal": "*",
-  "Action": "s3:*",
-  "Resource": [
-    "arn:aws:s3:::my-bucket",
-    "arn:aws:s3:::my-bucket/*"
-  ],
-  "Condition": {
-    "Bool": {
-      "aws:SecureTransport": "false"
-    }
-  }
-}
-```
-
-In Terraform this is managed with `aws_s3_bucket_policy` using a `data "aws_iam_policy_document"` block. This ensures data in transit is always encrypted regardless of client configuration, and is a common requirement in CIS Benchmark and PCI DSS controls.
-
----
-
-## S3 Networking and Access Control
-
-**Q21. What are the four public access block settings and what does each one control?**
-
-| Setting | Controls |
-|---------|---------|
-| `block_public_acls` | Rejects PUT requests that include a public ACL on the bucket or its objects |
-| `ignore_public_acls` | Makes S3 ignore any existing public ACLs; does not remove them |
-| `block_public_policy` | Prevents bucket policies that grant public access |
-| `restrict_public_buckets` | Blocks public and cross-account access to the bucket when a public policy is in effect |
-
-**S3 Public Access Block Evaluation**
-
-```mermaid
-flowchart TD
-    REQ[Incoming S3 request] --> WILD{Principal is wildcard\nPrincipal: * ?}
-    WILD -->|No — specific IAM principal| IAM[Evaluate bucket policy\nand IAM policy normally\ncross-account access permitted]
-    WILD -->|Yes — anonymous public request| PAB[Public Access Block evaluated]
-    PAB --> BPA{block_public_acls?}
-    BPA -->|true| RACK[Reject PUT\ncontaining public ACL]
-    PAB --> IPA{ignore_public_acls?}
-    IPA -->|true| IACL[Existing public ACLs\nhave no effect]
-    PAB --> BPP{block_public_policy?}
-    BPP -->|true| RPOL[Reject bucket policy\ngranting public access]
-    PAB --> RPB{restrict_public_buckets?}
-    RPB -->|true| DENY[Block all public\nand wildcard cross-account access]
-```
-
----
-
-**Q22. Can you still grant cross-account access to a bucket with all four public access block settings enabled?**
-
-Yes. The public access block settings restrict **public** (anonymous internet) access, not all cross-account access. An explicit bucket policy or IAM policy that grants access to a specific AWS account or IAM principal in another account will still function normally. Only policies that use `"Principal": "*"` (wildcard) are blocked.
-
----
-
-**Q23. At what levels can the public access block be configured in AWS?**
-
-It can be configured at two levels:
-1. **Account level** — applies to all buckets in the account via the S3 Console "Block Public Access" account setting.
-2. **Bucket level** — applies to a specific bucket, as provisioned by `aws_s3_bucket_public_access_block`.
-
-Bucket-level settings can be more restrictive than the account-level setting but cannot be more permissive.
-
----
-
-**Q24. What is the difference between a bucket policy and an IAM identity policy for controlling S3 access?**
-
-| Feature | Bucket Policy (resource-based) | IAM Identity Policy |
-|---------|-------------------------------|---------------------|
-| Attached to | The S3 bucket | An IAM user, role, or group |
-| Cross-account | Grants access to other accounts directly | Requires a trust relationship |
-| Scope | All principals accessing this bucket | All resources this principal accesses |
-| Use case | Centralised bucket-level access control | Per-identity permission grants |
-
-In practice both are used together. A bucket policy can restrict access to a specific VPC or account; IAM policies grant specific roles the ability to access specific buckets. Both policies must allow an action for it to succeed (the exception being an explicit `Deny`, which always wins).
-
----
-
-**Q25. What is an S3 VPC endpoint and why would you use one?**
-
-An S3 VPC endpoint (Gateway type) routes S3 traffic from within a VPC directly to S3 over the AWS private network, bypassing the public internet and the NAT Gateway. Benefits include:
-
-- **Cost**: no NAT Gateway data processing charges for S3-bound traffic.
-- **Security**: traffic never traverses the public internet; bucket policies can restrict access to requests originating from the endpoint (`aws:SourceVpce` condition).
-- **Performance**: lower latency and higher throughput for workloads with heavy S3 I/O.
-
-In Terraform, provisioned with:
-
-```hcl
-resource "aws_vpc_endpoint" "s3" {
-  vpc_id       = aws_vpc.main.id
-  service_name = "com.amazonaws.us-east-1.s3"
-  vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.private.id]
-}
-```
-
-**S3 VPC Endpoint Architecture**
+**One Reviewed Plan, Applied as It Is**
 
 ```mermaid
 flowchart LR
-    EC2[EC2 Instance\nprivate subnet] -->|S3 API request| EP[VPC Gateway Endpoint\ncom.amazonaws.region.s3]
-    EP -->|AWS private network\nno internet traversal| S3[S3 Bucket]
-    EP -.->|Route table entry\nautomatically added| RT[Private Route Table]
-    POLICY[Endpoint Policy\noptional: restrict to specific buckets] -.-> EP
+    A[terraform plan with -var and -out] --> B[Plan file: 3 to add]
+    B --> C[Review: status Enabled, four settings true, no policy]
+    C --> D[terraform apply of the plan file]
+    D --> E[Checks, then every version removed]
+    E --> F[terraform destroy with -var]
 ```
 
 ---
 
-## Infrastructure Best Practices
+**Q25. What do `versions.tf` and the lock file each do?**
 
-**Q26. What is infrastructure as code (IaC) and why is Terraform preferred for AWS over writing CloudFormation directly?**
-
-IaC means declaring infrastructure in version-controlled configuration files rather than clicking through consoles. Terraform is provider-agnostic (supports AWS, Azure, GCP, and hundreds of others), uses a declarative HCL syntax that is generally considered more readable than CloudFormation JSON/YAML, supports a plan/apply workflow that CloudFormation lacks, and has a large ecosystem of community modules.
+`versions.tf` sets the limits: Terraform `>= 1.5.0` and the AWS provider `~> 5.0`, which lets only the last named part of the version increase ([Version constraints](https://developer.hashicorp.com/terraform/language/expressions/version-constraints)). The lock file records the version that was selected, so that Terraform makes the same decision again ([Dependency Lock File](https://developer.hashicorp.com/terraform/language/files/dependency-lock)). The constraint says what is allowed, the lock file says what is used (`docs/design-decisions.md`, decision 10). Deployment-01 ran with Terraform 1.14.6 and provider 5.100.0 (evidence section 1, block VERSIONS).
 
 ---
 
-**Q27. What is configuration drift and how does Terraform detect and correct it?**
+**Q26. What does Terraform keep in state, and what if this state were lost?**
 
-Drift occurs when the actual state of a resource in AWS diverges from what is recorded in Terraform state — typically caused by manual console changes. `terraform plan` detects drift by comparing the desired configuration against a live AWS API refresh. Running `terraform apply` corrects drift by bringing the real resource back into alignment with the configuration.
-
----
-
-**Q28. What is the AWS Well-Architected Framework Security Pillar principle most relevant to this project?**
-
-**"Protect data at rest"** — enforced here through SSE encryption, bucket versioning (enables recovery from destructive operations), and the public access block (prevents unauthorised data exposure). The principle also calls for controlling who has access via IAM, which would be the natural next security layer to add.
+The mapping between the addresses in the code and the real resources ([Purpose of Terraform State](https://developer.hashicorp.com/terraform/language/state/purpose)). Without it, Terraform no longer knows that the bucket is its own. The error code of a new apply does not say reliably whose bucket is in the way: `BucketAlreadyOwnedByYou` is not returned in US East (N. Virginia) ([Error](https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html)), so list the account's buckets first. The way back is an `import` block for the bucket, shown in section 3 of `docs/troubleshooting.md`.
 
 ---
 
-**Q29. How would you promote this S3 baseline configuration to a reusable Terraform module?**
+**Q27. What is drift, and which drift would Terraform see in this project?**
 
-Extract the resources into a `modules/s3-baseline/` directory, expose input variables for the bucket name, region, tags, and optional KMS key ARN, and output the bucket ID and ARN. Callers instantiate the module with:
+Drift is a difference between the real resource and the code that comes from a change outside Terraform, for example in the console. A plan first reads the current state of the existing objects and then compares it with the configuration; with `-refresh=false` such changes are ignored ([terraform plan](https://developer.hashicorp.com/terraform/cli/commands/plan)). What it can compare is what the code declares.
+
+| Change made by hand | Seen by a plan? | Why |
+|---|---|---|
+| Versioning suspended | Yes | The status is declared in `main.tf` |
+| One of the four public access settings turned off | Yes | All four are declared in `main.tf` |
+| A tag of the bucket changed | Yes | The four tags are declared in `main.tf` and `provider.tf` |
+| Default encryption changed, or a bucket policy added | No | Neither is configured, and the provider detects drift there only where a value is configured ([aws_s3_bucket](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/s3_bucket)) |
+
+The last row is the price of decisions 3 and 4 in `docs/design-decisions.md`. A check outside Terraform has to cover it, such as the reads of `docs/setup-guide.md`, step 7. Deployment-01 made no change by hand, so this answer rests on the code and the linked pages and not on evidence.
+
+---
+
+## Security
+
+**Q28. Who can read this bucket?**
+
+By this design nobody outside the account, and inside it whoever IAM allows. The bucket has no policy (evidence section 2, block I6), all four public access settings are on (evidence section 2, block I2), and an anonymous read was refused (evidence section 3, block B4). AWS advises to grant only the permissions a task needs ([Security best practices for Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html)); in this design that work is done in IAM and not in this code (`docs/design-decisions.md`, decision 4).
+
+---
+
+**Q29. How does a bucket policy differ from an IAM policy, and can another account still get access with all four settings on?**
+
+By what each is attached to. An identity-based policy is attached to a user, a group or a role and says what that identity may do. A bucket policy is resource-based: it is attached to the bucket and says who may do what with it ([Identity-based policies and resource-based policies](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html)).
+
+| | Within one account | From another account |
+|---|---|---|
+| What is needed | One Allow, in either policy | An Allow in both: the identity's policy there and the bucket policy here |
+| A Deny in either | Wins | Wins |
+
+So this bucket needs no policy for its own account, and has none (`docs/design-decisions.md`, decision 4). For another account it would need one, and the four settings do not stand in the way: they act on public policies, and a policy that grants access only to fixed values, such as a named principal, is not public ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)). With `Principal` set to `*` and no such limit it is public, and `block_public_policy` rejects it. One public statement makes the whole policy public: if such a policy is already in place, `restrict_public_buckets` also cuts off the other account that a second statement names ([Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)).
+
+---
+
+**Q30. How would you force every client to use HTTPS?**
+
+With a bucket policy that denies requests without TLS, using the condition key `aws:SecureTransport`. AWS recommends this ([Security best practices for Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html)). The policy only denies, so it opens nothing, and the public access block can stay as it is. It is the recommended next step of decision 4 in `docs/design-decisions.md`; `main.tf` does not have it today.
+
+---
+
+**Q31. Why is a saved plan, and the state, treated as sensitive?**
+
+Because of what they can hold. Plan and state files contain resource attributes, and local state is a plaintext file ([Manage sensitive data](https://developer.hashicorp.com/terraform/language/manage-sensitive-data)). This project's files hold no secret, only a bucket's attributes, but the habit is the point: the repository ignores both, and neither is committed (`docs/architecture.md`, State Management).
+
+---
+
+**Q32. Would you publish a bucket name in a public repository?**
+
+This one, yes, and with a reason. The bucket no longer exists (evidence section 4, block CLEANUP), it was private while it did, and its name says only what the project is. AWS advises to put nothing sensitive in a name, because it is visible in the URLs of the objects ([General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)). A name is not a secret, so the protection has to come from the settings and not from hiding it.
+
+---
+
+## Production Readiness
+
+**Q33. What would you add before this bucket holds real data?**
+
+In the order of decision 11 in `docs/design-decisions.md`: a lifecycle rule for noncurrent versions, a policy that refuses plain HTTP, and a record of requests, by server access logging or AWS CloudTrail data events ([Security best practices for Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html)). Then the account's own public access settings (decision 2). Encryption with a key of your own comes in when the data needs its own access rules (decision 3).
+
+---
+
+**Q34. This project keeps state locally. Why, and what is the production answer?**
+
+Locally because one person applies and destroys it in one sitting (`docs/design-decisions.md`, decision 9). The local backend keeps the state on the local file system and locks it with system APIs ([Backend Type: local](https://developer.hashicorp.com/terraform/language/backend/local)), which helps nobody on another machine. The production answer is a remote backend with locking and encryption. With the S3 backend, HashiCorp highly recommends Bucket Versioning on the state bucket, so that the state can be recovered after an accident ([Backend Type: s3](https://developer.hashicorp.com/terraform/language/backend/s3)). A bucket like this one is what that backend needs first.
+
+---
+
+**Q35. How would you run this for dev, staging and production?**
+
+One configuration, one state per environment, and a name built from a prefix and the environment (`docs/design-decisions.md`, decision 5). The value of the `Project` tag is already a variable, `project_name` in `variables.tf`. Values can come from a variable definition file per environment, and a `-var` option on the command line takes precedence over the file ([Use input variables to add module arguments](https://developer.hashicorp.com/terraform/language/values/variables)). `force_destroy` is the one setting I would let differ, on for short-lived environments only (decision 7).
+
+---
+
+**Q36. How would you turn this project into a module?**
+
+Move the three resources of `main.tf` into a folder of their own and make its variables the interface: `bucket_name` without a default, and a new variable for each setting that has to differ, such as `force_destroy`, which `main.tf` does not set today. The output `s3_bucket_name` stays. The `provider` block does not move with them: a module meant to be shared must not hold one ([Providers Within Modules](https://developer.hashicorp.com/terraform/language/modules/develop/providers)). The provider, with its default tags, belongs to the configuration that calls the module.
 
 ```hcl
-module "app_bucket" {
-  source      = "../../modules/s3-baseline"
-  bucket_name = "my-app-bucket"
-  aws_region  = "us-east-1"
+module "app_data" {
+  source      = "../modules/s3-bucket-baseline"
+  bucket_name = "<your-bucket-name>"
 }
 ```
 
-This allows the same security baseline to be applied consistently across all buckets in the platform without duplicating resource definitions.
+The caller reads the name as `module.app_data.s3_bucket_name` ([module block reference](https://developer.hashicorp.com/terraform/language/block/module)). This is an example; the repository has no such module folder. For a bucket that already exists, a `moved` block tells Terraform about the new addresses, so that it does not destroy and create the bucket again ([Refactor modules](https://developer.hashicorp.com/terraform/language/modules/develop/refactoring)). Is it worth it? HashiCorp advises against modules that only wrap a single resource ([Creating Modules](https://developer.hashicorp.com/terraform/language/modules/develop)). Three resources that together mean "a private bucket with versions" are more than that, and decision 6 in `docs/design-decisions.md` names the moment: when several buckets need the same settings.
 
 ---
 
-**Q30. What is the principle of least privilege and how should it be applied to S3 bucket access?**
+## DevOps and Platform Engineering
 
-Grant only the minimum IAM permissions necessary for a given role or service to perform its function. For an S3 bucket, this means scoping policies to specific actions (`s3:GetObject` for readers, `s3:PutObject` for writers), specific resources (bucket ARN + object prefix), and specific conditions (e.g., `aws:SourceVpc` to restrict to a VPC endpoint). Avoid using `s3:*` on `*` except for administrative automation roles.
+**Q37. "The apply succeeded" and "it works" are different claims. How did you separate them here?**
 
----
+By three kinds of evidence. The apply shows that three resources were created (evidence section 1, block APPLY). The inspections show that each is configured as the code says, and which defaults the service added (evidence section 2, blocks I1 to I6). The behavior checks show what a user meets (evidence section 3, blocks B1 to B4).
 
-## Production Architecture Considerations
-
-**Q31. What would you change to make this S3 configuration production-ready?**
-
-- **HTTPS enforcement**: Add a bucket policy with `Deny` on `aws:SecureTransport = false` to block all HTTP access.
-- **KMS encryption**: Replace SSE-S3 with SSE-KMS using a customer-managed key (CMK) for CloudTrail audit trails and independent key revocation.
-- **Lifecycle policies**: Add `aws_s3_bucket_lifecycle_configuration` to transition non-current versions to cheaper storage classes and expire them after the retention period.
-- **Access logging**: Enable S3 server access logging to a separate audit log bucket for request-level auditing.
-- **VPC endpoint**: Route all S3 traffic through a Gateway VPC endpoint to remove internet exposure and reduce NAT Gateway costs.
-- **Remote state**: Migrate `terraform.tfstate` to S3 + DynamoDB for team workflows and concurrent-apply protection.
-- **Tagging**: Enforce consistent tags (`Environment`, `Owner`, `CostCentre`, `ManagedBy`) via provider-level `default_tags`.
-- **Object Lock**: For compliance workloads, enable WORM retention via `aws_s3_bucket_object_lock_configuration`.
+| Claim | Proven by | Evidence |
+|---|---|---|
+| It was created | The apply summary and the state list | Section 1, block APPLY |
+| It is configured as written | Six reads of the bucket's settings | Section 2, blocks I1 to I6 |
+| A mistake can be undone | An overwrite and a delete, both taken back | Section 3, blocks B2 and B3 |
+| A stranger cannot read | One object, read with and without credentials | Section 3, block B4 |
 
 ---
 
-**Q32. How would you manage multiple environments (dev, staging, prod) with this S3 configuration?**
+**Q38. `terraform destroy` fails on a versioned bucket that looks empty. Why, and how did this project handle it?**
 
-Two common approaches:
-
-1. **Separate state files with `tfvars`**: one Terraform configuration with `dev.tfvars`, `staging.tfvars`, `prod.tfvars` containing environment-specific values (bucket name suffix, KMS key ARN, lifecycle retention periods). Each environment is initialised against a separate S3 backend path. This is explicit and easy to audit.
-
-2. **Terraform workspaces**: `terraform workspace new dev` creates an isolated state namespace. Variable values are controlled using `terraform.workspace` conditionals. Works well when environments are structurally identical.
-
-For S3 specifically, bucket names must be globally unique, so the environment name is typically embedded in the bucket name variable (e.g., `my-app-dev-data`, `my-app-prod-data`). Lifecycle retention periods and KMS key selection commonly also differ by environment.
+A plain listing shows current objects only. Old versions and delete markers count as content, and all of them must be deleted before the bucket can be ([Emptying a general purpose bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/empty-bucket.html)). `main.tf` sets no `force_destroy`, so Terraform does not do it (`docs/design-decisions.md`, decision 7). In deployment-01 the bucket was listed with all versions, the two that were there were deleted by their version IDs, the listing was read again and was empty, and then the destroy removed the three resources (evidence section 4, block DESTROY).
 
 ---
 
-**Q33. How would you implement S3 cross-region replication in Terraform?**
+**Q39. How would you put a change to this bucket into a pipeline?**
 
-Cross-region replication (CRR) requires versioning enabled on both source and destination buckets and an IAM role with replication permissions:
-
-```hcl
-resource "aws_s3_bucket_replication_configuration" "crr" {
-  bucket = aws_s3_bucket.source.id
-  role   = aws_iam_role.replication.arn
-
-  rule {
-    id     = "replicate-all"
-    status = "Enabled"
-
-    destination {
-      bucket        = aws_s3_bucket.destination.arn
-      storage_class = "STANDARD_IA"
-    }
-  }
-}
-```
-
-CRR is used for disaster recovery (hot standby in a secondary region), compliance (data residency with auditable backup in a second region), and latency optimisation for geographically distributed reads. Note that CRR only replicates new objects written after replication is enabled; existing objects must be copied separately using S3 Batch Operations.
-
-**S3 Cross-Region Replication Architecture**
-
-```mermaid
-flowchart LR
-    SRC[Source S3 Bucket\nRegion A\nversioning enabled]
-    ROLE[IAM Replication Role\ns3:ReplicateObject\ns3:ReplicateDelete]
-    RULE[Replication Rule\nfilter: all objects\nstorage class: STANDARD_IA]
-    DST[Destination S3 Bucket\nRegion B\nversioning enabled]
-
-    SRC -->|new object written| RULE
-    RULE -->|assumes| ROLE
-    ROLE -->|replicates over\nAWS backbone| DST
-```
+Plan and apply as two steps with a review between them. The pipeline runs `terraform init -lockfile=readonly`, which leaves the lock file unchanged and still verifies the checksums ([terraform init](https://developer.hashicorp.com/terraform/cli/commands/init)), and then `terraform plan` with `-input=false`, which turns the prompts off, and `-out` ([terraform plan](https://developer.hashicorp.com/terraform/cli/commands/plan)). A person reviews the saved plan; here that means the versioning status, the four settings and any line that would replace the bucket. The apply step runs that file and nothing else ([terraform apply](https://developer.hashicorp.com/terraform/cli/commands/apply)). After it, the reads of `docs/setup-guide.md`, step 7, run as a gate.
 
 ---
 
-## DevOps and Platform Engineering Considerations
+**Q40. How would you monitor and audit this bucket, and would it have to scale?**
 
-**Q34. How would you integrate S3 bucket provisioning into a CI/CD pipeline?**
+With three things that answer three questions. `main.tf` has none of them today; `docs/design-decisions.md`, decision 11, says why the baseline leaves request logging out.
 
-A typical pipeline for infrastructure changes:
+| Question | Service | What it gives |
+|---|---|---|
+| Who requested what? | Server access logging | Detailed records of the requests made to the bucket |
+| Which object was read, written or deleted through the API? | AWS CloudTrail data events | Object-level activity, such as `GetObject`, `PutObject` and `DeleteObject` |
+| Is the bucket still configured as intended? | AWS Config | Managed rules, among them `s3-bucket-versioning-enabled` and `s3-bucket-public-read-prohibited` |
 
-1. **PR trigger**: `terraform fmt -check` and `terraform validate` on every pull request.
-2. **Security scan**: tools such as `tfsec` or `checkov` flag insecure configurations (e.g., missing encryption, public access enabled, no lifecycle policy).
-3. **Plan stage**: `terraform plan -out=tfplan` — output saved as a pipeline artefact for review.
-4. **Approval gate**: mandatory human approval or automated policy check (Sentinel/OPA) before apply.
-5. **Apply stage**: `terraform apply tfplan` — exactly what was reviewed is applied.
-6. **Post-apply**: `terraform output -json` captures bucket names and ARNs for downstream pipeline stages (e.g., passing the bucket name to application deployment steps).
+All three are in the AWS best practices for Amazon S3 ([Security best practices for Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html)). I would start with the third, because it goes on looking between two plans. What this project has is a check at one moment: six reads of the settings after the apply (evidence section 2, blocks I1 to I6). That proves the state at that moment and watches nothing afterwards. An auditor asks for records over time, so this project claims no compliance with any standard.
 
-State is stored in S3 with DynamoDB locking. The pipeline IAM role is scoped to the specific resources it provisions.
-
-**Terraform Infrastructure CI/CD Pipeline**
-
-```mermaid
-flowchart TD
-    PR[Pull Request] --> FMT[terraform fmt -check]
-    FMT --> VAL[terraform validate]
-    VAL --> SEC[tfsec / checkov\nsecurity scan]
-    SEC -->|Issues found| BLOCK[Pipeline blocked\nsecurity violations]
-    SEC -->|Clean| PLAN[terraform plan -out=tfplan\nartefact saved]
-    PLAN --> GATE[Approval gate\nhuman review or Sentinel/OPA]
-    GATE -->|Approved| APPLY[terraform apply tfplan]
-    GATE -->|Rejected| FAIL[Pipeline blocked]
-    APPLY --> OUT[terraform output -json\nbucket name and ARN published\nto downstream stages]
-```
-
----
-
-**Q35. How would you monitor and audit S3 bucket activity post-deployment?**
-
-Multiple layers:
-
-- **S3 Server Access Logging**: records all requests (requester, operation, object key, response code) to a separate log bucket. Useful for troubleshooting and access auditing.
-- **AWS CloudTrail data events**: records object-level API calls (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`) with requester identity, IP address, and timestamp. Must be explicitly enabled per bucket — not on by default.
-- **CloudWatch request metrics**: 4xx errors, 5xx errors, and request latency per bucket. Requires enabling request metrics on the bucket.
-- **S3 Storage Lens**: organisation-wide visibility into storage usage, activity trends, and cost optimisation recommendations.
-- **AWS Config**: tracks configuration changes to the bucket resource (e.g., if versioning is disabled or public access is re-enabled after provisioning) and can trigger remediation via Config Rules.
-
-In Terraform, server access logging is provisioned with `aws_s3_bucket_logging`.
-
----
-
-**Q36. How would you handle sensitive data that must be stored in S3, such as encrypted archives or compliance documents?**
-
-- Use **SSE-KMS** with a customer-managed key so that access to the key — and therefore the data — can be revoked independently of IAM policies. Key policies also enable fine-grained per-principal access control.
-- Restrict bucket access via a **bucket policy** scoped to specific VPC endpoint IDs or specific IAM role ARNs, combined with `aws:SecureTransport` enforcement.
-- Enable **CloudTrail data event logging** on the bucket to audit every read and write of sensitive objects.
-- For compliance workloads requiring tamper-proof retention, enable **S3 Object Lock** (WORM — write once, read many) in Governance or Compliance mode.
-- Never store live application secrets (passwords, API keys, tokens) as S3 objects — use **AWS Secrets Manager** or **SSM Parameter Store** for those. S3 is appropriate for encrypted blobs (key material exports, audit archives, compliance documents) but not for secrets retrieved at application runtime.
-
----
+Scaling is not work for this code. Amazon S3 raises the request rate of a prefix by itself as the traffic grows; what helps it is a naming of the keys that spreads the requests over several prefixes ([Best practices design patterns: optimizing Amazon S3 performance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html)). The code creates no object, so key names are the choice of whoever writes to the bucket.
