@@ -1,429 +1,371 @@
-# Interview Questions — EC2 Terraform Instance
+# Interview Questions: EC2 Terraform Instance
 
-DevOps-level interview questions covering the concepts demonstrated in this project. Questions are grouped by topic and progress from foundational to advanced.
+DevOps-level interview questions on Amazon EC2 instances, their images, network access and metadata, built on this project's Terraform code and on what its deployment showed. Questions are grouped by topic and progress from foundational to advanced.
 
----
-
-## Terraform Core Concepts
-
-**Q1. What is the purpose of `terraform init` and what does it do under the hood?**
-
-`terraform init` initialises the working directory by downloading provider plugins defined in `versions.tf`, setting up the backend, and creating the `.terraform.lock.hcl` file. It must be run before any other Terraform command. The lock file pins exact provider binary checksums so that every subsequent `init` on any machine installs the identical provider version.
+An answer about this project names what it rests on: a code file, a decision in `docs/design-decisions.md`, or a section of the evidence file `docs/evidence/ec2-terraform-instance-deployment-01.txt`. A statement about how AWS or Terraform behaves links the official page it comes from.
 
 ---
 
-**Q2. What is the difference between `terraform plan` and `terraform apply`?**
+## Foundational EC2 Concepts
 
-`terraform plan` performs a dry run — it reads current state and queries the AWS API to compute what changes would be made, but makes no modifications. `terraform apply` executes those changes. Running `plan -out=tfplan` followed by `apply tfplan` guarantees that exactly what was reviewed gets applied, which is critical in CI/CD pipelines.
+**Q1. What is an EC2 instance, and what does this project create?**
 
-**Terraform Workflow**
+An instance is a virtual server in Amazon EC2. It is launched from an image, has a type, sits in a subnet and is guarded by security groups. This project creates two resources in `main.tf`: one security group and one instance. It reads two more things and does not create them: the default VPC and the image. The state of the deployment listed exactly the two resources (evidence section 1, block APPLY).
+
+---
+
+**Q2. What is an AMI, and what does its name tell you?**
+
+An Amazon Machine Image is the template an instance starts from: its operating system and the snapshots its volumes are made of. An Amazon Linux 2023 name holds the family, the version with the release build date, the kernel and the architecture ([AL2023 on Amazon EC2](https://docs.aws.amazon.com/linux/al2023/ug/ec2.html)). Deployment-01 used `al2023-ami-2023.12.20261219.0-kernel-6.18-x86_64` (evidence section 2, block I2). An image ID belongs to one Region: asked for in another, EC2 answers `InvalidAMIID.NotFound` ([Error codes for the Amazon EC2 API](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html)).
+
+---
+
+**Q3. What does the instance type decide, and why `t3.micro` here?**
+
+The type sets the processor, the memory and the architecture, and so the price. `t3.micro` is a small burstable type, enough for a script that runs for seconds (`docs/design-decisions.md`, decision 7). It is a variable in `variables.tf`, and its description says that the type must be x86_64, because the image filter asks for that. Changing it is not free of effect: the provider stops and starts the instance ([aws_instance](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/instance)), and the public address changes with that ([Troubleshoot changing the instance type](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-change-instance-type.html)).
+
+---
+
+**Q4. What is the difference between stopping and terminating an instance?**
+
+A stopped instance can be started again; a terminated one is gone. What stays behind differs as well.
+
+| | Stop | Terminate |
+|---|---|---|
+| Root volume on Amazon EBS | Stays ([How EC2 instance stop and start works](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/how-ec2-instance-stop-start-works.html)) | Deleted by default when it was attached at launch ([How instance termination works](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/how-ec2-instance-termination-works.html)) |
+| Public IPv4 address | Released, a new one at the next start ([Amazon EC2 instance IP addressing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html)) | Released ([Amazon EC2 instance IP addressing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html)) |
+| Private IPv4 address | Stays ([Amazon EC2 instance IP addressing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html)) | Released ([Amazon EC2 instance IP addressing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html)) |
+| Instance usage | Not billed while stopped ([Amazon EC2 instance state changes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html)) | Ends; a volume that is kept goes on costing ([How instance termination works](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/how-ec2-instance-termination-works.html)) |
+
+The volumes of a stopped instance still exist, and so does their cost. In this project the root volume is deleted with the instance (evidence section 2, block I4), and after the destroy it was absent (evidence section 4, block CLEANUP).
+
+---
+
+**Q5. What does this project cost while it exists?**
+
+Three things by time: the instance, its public IPv4 address and its root volume. The rates the deployment was planned with, and their source, are in `docs/setup-guide.md`, step 10. The point to make is the second one: the address costs about half as much as this small instance itself, and AWS charges for every public IPv4 address, those of running instances included ([Amazon EC2 instance IP addressing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html)). Nothing is left after the destroy, and the cleanup proves it for each part by its ID (evidence section 4, block CLEANUP).
+
+---
+
+## The Image and the Startup Script
+
+**Q6. Why does the code look the image up and not hold its ID?**
+
+Because an ID ages. The earlier code held the ID of an Amazon Linux 2 image, a system that has reached its end of support ([Amazon Linux 2023 FAQs](https://aws.amazon.com/linux/amazon-linux-2023/faqs/)). An Amazon Linux 2023 image is deprecated 90 days after its release ([AL2023 on Amazon EC2](https://docs.aws.amazon.com/linux/al2023/ug/ec2.html)). The data source in `main.tf` asks for the newest image of one owner, one family, one kernel line and one architecture (`docs/design-decisions.md`, decision 3).
+
+---
+
+**Q7. `most_recent = true` means the image can change under you. How do you live with that?**
+
+By saying where it is fixed. Between the review and the apply the saved plan holds the image, so what was reviewed is launched. Between two plans it can change, and then the plan shows it. That is fine for an instance that lives an hour. For a fleet I would pass a tested image ID in as a variable. Pinning the full image name in the filter is not a lasting answer: the data source leaves deprecated images out by default ([aws_ami](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/data-sources/ami)), so the name stops matching.
+
+**Where the Image Is Fixed**
 
 ```mermaid
 flowchart LR
-    A[terraform init] --> B[terraform plan]
-    B --> C{Review diff}
-    C -->|Approve| D[terraform apply]
-    C -->|Revise| E[Update config]
-    E --> B
-    D --> F[Infrastructure live]
-    F --> G[terraform destroy]
+    A[Name pattern in main.tf] -->|terraform plan| B[Newest image found]
+    B --> C[Saved plan holds its ID]
+    C -->|review, then apply| D[Instance runs that image]
+    A -->|a later plan| E[Perhaps a newer image]
+    E --> F[The plan shows the change]
 ```
 
 ---
 
-**Q3. What does `~> 5.0` mean in the AWS provider version constraint?**
+**Q8. What is user data, and when does it run?**
 
-The `~>` (pessimistic constraint) operator allows only patch and minor version upgrades within the specified minor version. `~> 5.0` permits `5.0.x`, `5.1.x`, `5.99.x`, but not `6.0.0`. This prevents breaking changes from a major version bump while still receiving bug fixes automatically.
-
----
-
-**Q4. What is the `.terraform.lock.hcl` file and should it be committed to version control?**
-
-It records the exact provider versions and SHA-256 checksums selected by `terraform init`. **Yes, it should be committed.** Committing it ensures all developers and CI pipelines use the identical provider binary, preventing "works on my machine" issues caused by provider version drift.
+A script or a set of cloud-init directives given to the instance at launch. On Linux it runs as root, and by default only at the first launch. It may be 16 KB before encoding ([Run commands when you launch an EC2 instance with user data input](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)). In this project it is a short shell script in `main.tf` that makes two requests and writes one line to the console (`docs/design-decisions.md`, decision 8).
 
 ---
 
-**Q5. What is Terraform state and why is it important?**
+**Q9. You change `user_data` and apply. What happens?**
 
-Terraform state (`terraform.tfstate`) maps your configuration resources to real-world infrastructure. Terraform uses it to determine what exists, what needs to change, and what should be destroyed. Without state, Terraform cannot track drift or perform incremental updates — it would attempt to recreate all resources on every apply.
+Less than most people expect. By default the provider stops and starts the instance; it does not replace it ([aws_instance](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/instance)). And on Linux the changed script is not run at that start ([Run commands when you launch an EC2 instance with user data input](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)). So the apply succeeds and the new script has done nothing. The answer is `user_data_replace_on_change = true`, or `terraform apply -replace=aws_instance.ec2_instance` for one time. The case is in section 5 of `docs/troubleshooting.md`.
 
-**Terraform State and Drift Detection**
+---
+
+**Q10. How did you prove that the instance works, without logging in to it?**
+
+It reported by itself. The startup script wrote one labelled line to the console, and the AWS CLI read it from outside: Amazon Linux 2023, status 301 from an HTTPS endpoint, status 401 from the metadata service (evidence section 3, block B2). Status 301 is a redirect; what counts is that an answer came back over the internet.
+
+| Claim | Proven by | Evidence |
+|---|---|---|
+| It was created | The apply summary and the state list | Section 1, block APPLY |
+| It is configured as written | Six reads of its settings | Section 2, blocks I1 to I6 |
+| It came up | The system and the instance status check | Section 3, block B1 |
+| Its script ran, and it has a way out | The line on the console | Section 3, block B2 |
+| It has no way in on port 22 | A connection attempt with a control | Section 3, block B3 |
+
+---
+
+**Q11. What do the status checks tell you, and what do they not?**
+
+The system check watches the AWS side: power, network and host. The instance check watches the instance's own software and network configuration. A third looks at the attached EBS volumes ([Status checks for Amazon EC2 instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitoring-system-instance-status-check.html)). In deployment-01 the first two read `ok` (evidence section 3, block B1). None of them says that an application works. For that EC2 has an application status check that you set up yourself for HTTP or HTTPS ([Status checks for Amazon EC2 instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitoring-system-instance-status-check.html)); this project has no application, and its own proof is the console line.
+
+---
+
+## Network Access
+
+**Q12. What is a default VPC, and why does the code read it with a data source?**
+
+It is a ready network: a public subnet in each Availability Zone and an internet gateway ([Default VPCs](https://docs.aws.amazon.com/vpc/latest/userguide/default-vpc.html)). The trap is to take it for granted. It can be deleted and made again ([Work with your default VPC and default subnets](https://docs.aws.amazon.com/vpc/latest/userguide/work-with-default-vpc.html)), and the Region of this project had none before the deployment (`docs/troubleshooting.md`, Issues Faced During Implementation). With the data source in `main.tf` a missing one stops the plan and not the apply (`docs/design-decisions.md`, decision 1).
+
+---
+
+**Q13. How does a security group differ from a network ACL?**
+
+By level, by the kind of rule and by memory ([Infrastructure security in Amazon VPC](https://docs.aws.amazon.com/vpc/latest/userguide/infrastructure-security.html)):
+
+| | Security group | Network ACL |
+|---|---|---|
+| Works at | The instance | The subnet |
+| Rules | Allow only | Allow and deny |
+| Evaluation | All rules are looked at | In ascending order, until one matches |
+| Return traffic | Allowed by itself | Has to be allowed by a rule |
+
+This project uses a security group of its own (evidence section 2, block I3) and leaves the network ACL of the default VPC as it is: `main.tf` names none.
+
+---
+
+**Q14. The group has no inbound rule. How can the answer to an outgoing request come back?**
+
+Because security groups are stateful. They track connections, so the response to a request the instance sent is let in whatever the inbound rules say ([Amazon EC2 security group connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html)). Deployment-01 shows both halves: the instance got its answer over HTTPS (evidence section 3, block B2), and a connection from outside got none (evidence section 3, block B3).
+
+**One Group, Two Directions**
+
+```mermaid
+flowchart LR
+    I[Instance] -->|HTTPS request, outbound rule| E[EC2 endpoint]
+    E -->|answer, let in as tracked| I
+    O[A machine outside] -->|new connection to port 22| G{Inbound rule?}
+    G -->|none| X[No answer]
+```
+
+---
+
+**Q15. Port 22 gave no answer. What exactly does that prove, and why was there a control?**
+
+That a new connection to port 22 from one machine on the internet did not get through. No answer can have other reasons: the instance is not up yet, or the network of the tester blocks port 22. So the check ran after the status checks had passed, and the same machine first connected to another host on port 22 (evidence section 3, blocks B1 and B3). It does not test other ports. That none of them is open is shown by the empty rule list (evidence section 2, block I3).
+
+---
+
+**Q16. Somebody needs a shell on this instance. What do you offer?**
+
+Not an open port 22. Session Manager gives a shell without inbound ports, bastion hosts or SSH keys ([AWS Systems Manager Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)). It needs an IAM role with the policy `AmazonSSMManagedInstanceCore` on the instance ([Connect to your Amazon EC2 instance using Session Manager](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-systems-manager-session-manager.html)), which this project does not have. If SSH is a must, the rule names the one range it is for. The key is then a key pair, or one that EC2 Instance Connect pushes for 60 seconds under an IAM permission ([EC2 Instance Connect tutorial](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-connect-tutorial.html)). The options are compared in `docs/design-decisions.md`, decision 2.
+
+---
+
+**Q17. Where does the public address come from, and when would you use an Elastic IP address?**
+
+From the subnet. The code does not mention an address (`docs/design-decisions.md`, decision 6), and the default subnet assigns one at launch (evidence section 2, block I1). It belongs to Amazon's pool: it is released at a stop or a termination and cannot be used again ([Amazon EC2 instance IP addressing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html)). An Elastic IP address is for the case that something outside has to rely on a fixed address ([Amazon EC2 instance IP addressing](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html)). For a web application I would rather put a load balancer in front and give the instances no public address at all.
+
+---
+
+**Q18. Public or private subnet: where does a production instance belong?**
+
+In a private one, unless it has to be reached directly. AWS says to use private subnets for instances that should not be accessed directly from the internet, with a bastion host or a NAT gateway for internet access from them ([Infrastructure security in Amazon VPC](https://docs.aws.amazon.com/vpc/latest/userguide/infrastructure-security.html)). In this project the subnet is public because the default VPC has no other kind (`docs/design-decisions.md`, decision 1), and the closed security group carries the protection alone. In production there would be two layers.
+
+**A Layout for Production**
 
 ```mermaid
 flowchart TD
-    CFG[HCL Configuration] --> PLAN[terraform plan]
-    STATE[terraform.tfstate\ncurrent state] --> PLAN
-    AWS[AWS API\nlive state] --> PLAN
-    PLAN --> DIFF{Drift detected?}
-    DIFF -->|Yes| APPLY[terraform apply]
-    DIFF -->|No| NOOP[No changes needed]
-    APPLY --> STATE
-    APPLY --> AWS
+    U[Users] --> LB[Load balancer, public subnet]
+    LB --> A[Instances, private subnet]
+    A -->|outbound only| N[NAT gateway, public subnet]
+    N --> W[Internet]
 ```
 
 ---
 
-**Q6. Why is it recommended to use a remote backend for Terraform state in a team environment?**
+## CPU Credits and Storage
 
-A local state file cannot be shared, provides no locking (allowing two engineers to apply simultaneously and corrupt state), and is lost if the machine is destroyed. A remote backend — such as S3 + DynamoDB — solves all three: state is centralised, DynamoDB provides distributed locking, and S3 provides durability and versioning for the state file itself.
+**Q19. What does `unlimited` mean for a T3 instance, and can it surprise you on the bill?**
 
----
-
-**Q7. What is `terraform destroy` used for?**
-
-`terraform destroy` tears down all resources managed by the configuration. It generates a destruction plan and requires confirmation before proceeding. Used to clean up temporary or demo environments and avoid ongoing cloud costs. In production, access to `destroy` is typically restricted via IAM or pipeline controls.
+A burstable instance earns credits while it is below its baseline and spends them above it. In unlimited mode it can go on above the baseline when the credits are used up. If the average over 24 hours is above the baseline, the excess is charged per vCPU-hour ([Unlimited mode concepts for burstable performance instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode-concepts.html)). T3 launches in this mode by default, and deployment-01 read it back as `unlimited` although the code says nothing (evidence section 2, block I6). So yes: a process that never rests costs extra here, and nothing in the code warns of it (`docs/design-decisions.md`, decision 7).
 
 ---
 
-**Q8. What is `terraform output` used for?**
+**Q20. Is the disk encrypted, and with whose key?**
 
-It reads and displays the values declared in `outputs.tf` from the current state file. Outputs allow downstream Terraform modules, CI/CD pipelines, or application configuration scripts to consume infrastructure values (such as an instance ID or public IP) without hard-coding them.
-
----
-
-## EC2 Instance Fundamentals
-
-**Q9. What is an Amazon Machine Image (AMI) and what does it contain?**
-
-An AMI is a pre-configured template used to launch EC2 instances. It contains the root volume snapshot (OS and pre-installed software), launch permissions (which AWS accounts can use it), and block device mappings that define the storage configuration. AMIs are region-specific — the same AMI ID does not exist in another region and must be re-identified or re-copied if deploying cross-region.
+Yes, because `main.tf` says so. The provider's default for `encrypted` is `false` ([aws_instance](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/instance)). No key is named, so Amazon EBS uses the AWS managed key `aws/ebs` ([How Amazon EBS encryption works](https://docs.aws.amazon.com/ebs/latest/userguide/how-ebs-encryption-works.html)). The volume read back as encrypted (evidence section 2, block I4). With that key there is no key policy of your own; when the data needs one, a customer managed key is named in the code (`docs/design-decisions.md`, decision 5). An account can also turn encryption on by default for a Region, and then it cannot be left out for a single volume ([Enable Amazon EBS encryption by default](https://docs.aws.amazon.com/ebs/latest/userguide/encryption-by-default.html)).
 
 ---
 
-**Q10. Why is the AMI hardcoded instead of using a data source?**
+## Terraform Patterns
 
-Predictability. A hardcoded AMI is always the same regardless of when `terraform apply` is run. A `data "aws_ami"` lookup using `most_recent = true` could resolve to a different AMI version on a future run — for example, if Amazon publishes a new Ubuntu 22.04 patch — causing unexpected instance replacement. The trade-off is that the AMI ID is `us-east-1`-specific and must be updated manually when rotating OS versions. For production, the recommended approach is a pinned `data` source filtered to a specific patch release name:
+**Q21. How does Terraform know the order here?**
 
-```hcl
-data "aws_ami" "ubuntu" {
-  most_recent = false
-  filter {
-    name   = "name"
-    values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-20240301"]
-  }
-  owners = ["099720109477"]
-}
+From the references. The group takes its VPC from the data source, and the instance takes the image from the other data source and the group's ID from the resource. HashiCorp recommends such expression references over `depends_on` where they are possible ([depends_on reference](https://developer.hashicorp.com/terraform/language/meta-arguments/depends_on)). At the destroy the order is turned round: the instance goes first, because AWS does not delete a group that is in use.
+
+**Dependencies in `main.tf`**
+
+```mermaid
+flowchart TD
+    V[data.aws_vpc.default] --> G[aws_security_group.ec2_security_group]
+    M[data.aws_ami.amazon_linux] --> I[aws_instance.ec2_instance]
+    G --> I
 ```
 
 ---
 
-**Q11. What is the difference between stopping and terminating an EC2 instance?**
+**Q22. Why is the security group a resource of its own, and why are its rules inside it?**
 
-| Action | Root Volume | Instance Store | Public IP | Billing |
-|--------|------------|----------------|-----------|---------|
-| Stop | Retained | Lost | Released (unless Elastic IP) | No instance charge; EBS still billed |
-| Terminate | Deleted (if `DeleteOnTermination=true`) | Lost | Released | No charges after termination |
-
-A stopped instance retains its private IP and can be restarted. A terminated instance is irreversibly destroyed.
+A group is an object of its own in AWS and can serve several instances, so the instance only refers to it. The rules are inside it in this project because there is one, and because `ingress = []` says in one line that no inbound rule may exist: the provider does not remove managed rules when the argument is only left out ([aws_security_group](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/security_group)). The provider's own advice is a separate resource per rule, and it warns not to mix the two forms ([aws_security_group](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/security_group)). With more than a rule or two I would follow it (`docs/design-decisions.md`, decision 2).
 
 ---
 
-**Q12. What is the `instance_type` attribute and how does it affect cost and performance?**
+**Q23. What do `versions.tf` and the lock file each do, and why are the files split at all?**
 
-The instance type defines the virtual hardware profile — vCPU count, memory, network bandwidth, and storage throughput. `t2.micro` (1 vCPU, 1 GB RAM) is the Free Tier-eligible choice suited for demos. In production, instance type selection is driven by workload profiling:
-
-| Family | Examples | Optimised for |
-|--------|----------|---------------|
-| General purpose | t3, m6i | Balanced compute/memory — web servers, small DBs |
-| Compute optimised | c6i | CPU-intensive — batch processing, gaming servers |
-| Memory optimised | r6i | Large in-memory datasets — caching, analytics |
-| Storage optimised | i3en, im4gn | High IOPS — Kafka, Cassandra, OLTP databases |
+`versions.tf` sets the limits: Terraform `>= 1.5.0` and the AWS provider `~> 5.0`, which lets only the last named part of the version increase ([Version constraints](https://developer.hashicorp.com/terraform/language/expressions/version-constraints)). The lock file records the version that was selected, so that Terraform makes the same decision again, and it belongs in version control ([Dependency Lock File](https://developer.hashicorp.com/terraform/language/files/dependency-lock)). Deployment-01 ran with Terraform 1.14.6 and provider 5.100.0 (evidence section 1, block VERSIONS). The split into files is for people: Terraform reads all of them together, and a reviewer finds each concern in its place (`docs/architecture.md`, Terraform File Responsibilities).
 
 ---
 
-**Q13. What is `user_data` in an EC2 Terraform resource and when is it executed?**
+**Q24. Why save the plan to a file?**
 
-`user_data` is a shell script (or cloud-init configuration) that runs once at first boot, before the instance is accessible. It is passed as base64-encoded text to the EC2 launch API. Common uses include installing packages, configuring services, pulling application code, or registering the instance with a configuration management system. Terraform does not re-run `user_data` on subsequent applies unless the script content changes, which would trigger instance replacement.
+So that what was reviewed is what is applied. `terraform apply` with a plan file does not ask again and takes the file as the approval ([terraform apply](https://developer.hashicorp.com/terraform/cli/commands/apply)). Here that matters more than usual: a plan made again could pick another image. What the review looked for is in `docs/setup-guide.md`, step 5: no inbound rule, the type, the token, the encryption and the image.
 
----
-
-**Q14. What is an Elastic IP address and when would you use one?**
-
-An Elastic IP (EIP) is a static public IPv4 address that you allocate to your AWS account and associate with an EC2 instance. By default, EC2 instances receive a dynamic public IP that changes on stop/start. An EIP persists across stop/start cycles, making it suitable for services that require a stable DNS-resolved endpoint — for example, a VPN gateway or a legacy application with IP whitelisting. Note: an unattached EIP incurs an hourly charge to discourage hoarding of IPv4 addresses.
-
----
-
-## Security Groups and Networking
-
-**Q15. Why is the security group defined as a separate resource rather than an inline block?**
-
-Security groups are standalone AWS resources and can be shared across multiple instances. Defining it separately follows the single-responsibility principle and makes `vpc_security_group_ids` a clean reference rather than an inline block. It also allows the security group to be managed independently — updated, shared, or reused — without touching the EC2 resource definition. Inline security group blocks inside `aws_instance` cannot be referenced by other resources.
-
----
-
-**Q16. What is the difference between a security group and a Network ACL (NACL)?**
-
-| Feature | Security Group | NACL |
-|---------|---------------|------|
-| Scope | Instance-level (ENI) | Subnet-level |
-| Statefulness | Stateful — return traffic automatically allowed | Stateless — return traffic requires explicit allow rule |
-| Rule evaluation | All rules evaluated; most permissive wins | Rules evaluated in numeric order; first match wins |
-| Default behaviour | Deny all inbound, allow all outbound | Allow all inbound and outbound |
-| Use case | Primary instance firewall | Additional subnet-level boundary control |
-
-For most workloads, security groups alone are sufficient. NACLs are used as a secondary defence layer in high-security or compliance-driven environments.
-
----
-
-**Q17. How would you restrict SSH access to a known IP instead of `0.0.0.0/0`?**
-
-Replace `cidr_blocks = ["0.0.0.0/0"]` in the ingress block with `cidr_blocks = ["<your-ip>/32"]`. The `/32` prefix denotes exactly one IPv4 address. In a team environment, use a CIDR block for your office's static IP range. In a production environment, consider removing SSH entirely and using AWS Systems Manager Session Manager, which provides authenticated shell access without requiring port 22 or a key pair.
-
----
-
-**Q18. What are ingress and egress rules in a security group, and how does statefulness work?**
-
-- **Ingress rules** control inbound traffic reaching the instance.
-- **Egress rules** control outbound traffic leaving the instance.
-
-Security groups are **stateful**: if an inbound connection is permitted, the response traffic is automatically allowed regardless of egress rules. This is handled by the underlying connection-tracking layer. As a result, most configurations allow all egress (`0.0.0.0/0`) and focus rule definitions on ingress restrictions.
-
-**Security Group Stateful Traffic Flow**
+**One Reviewed Plan, Applied as It Is**
 
 ```mermaid
 flowchart LR
-    CLIENT[Client] -->|Inbound request\nPort 80 — ingress rule allows| SG[Security Group]
-    SG --> EC2[EC2 Instance]
-    EC2 -->|Response traffic| SG
-    SG -->|Automatically allowed\nstateful — no egress rule needed| CLIENT
+    A[terraform plan with -out] --> B[Plan file: 2 to add]
+    B --> C[Review: rules, image, token, encryption]
+    C --> D[terraform apply of the plan file]
+    D --> E[Inspections and behavior checks]
+    E --> F[terraform destroy, then the cleanup checks]
 ```
 
 ---
 
-**Q19. What is the difference between a public and private subnet, and which is more appropriate for a production EC2 instance?**
+**Q25. The root volume is not a resource in the code. How did it get its tags, and why no `Name`?**
 
-A **public subnet** has a route to an Internet Gateway, giving instances a publicly reachable IP. A **private subnet** has no direct internet route — outbound traffic routes through a NAT Gateway. For production application workloads:
-
-- Application servers belong in **private subnets**, accessed via a load balancer in the public subnet.
-- Bastion hosts or NAT Gateways reside in **public subnets**.
-
-This follows the AWS defence-in-depth model — the attack surface of the application tier is not directly internet-reachable.
-
-**Public vs Private Subnet Architecture**
-
-```mermaid
-graph TD
-    Internet --> IGW[Internet Gateway]
-    IGW --> PubSub[Public Subnet\nLoad Balancer / Bastion / NAT Gateway]
-    PubSub --> LB[Load Balancer]
-    PubSub --> NAT[NAT Gateway]
-    LB --> PrivSub[Private Subnet\nApplication EC2 instances]
-    PrivSub -->|Outbound only| NAT
-    NAT --> IGW
-```
+Through the provider. Its `default_tags` are applied to the instance and to its volumes, while the tags written on the instance are not passed to the volumes ([aws_instance](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/instance)). `Name` is written on the instance in `main.tf`, the other three come from `provider.tf`. The read shows four tags on the instance and three on the volume (evidence section 2, block I5). It matters at cleanup: a search by the `Project` tag finds a volume that was left behind (`docs/design-decisions.md`, decision 9).
 
 ---
 
-## Terraform Resource Architecture
+**Q26. What are the outputs for, and is `public_ip` a good one to have?**
 
-**Q20. What is the benefit of separating `versions.tf`, `provider.tf`, `variables.tf`, `main.tf`, and `outputs.tf`?**
-
-Separation of concerns — each file has a single responsibility, making the configuration easier to navigate, review, and maintain. It mirrors Terraform community conventions, making the project immediately familiar to any practitioner. In code review, split files produce cleaner pull request diffs: a change to provider constraints does not appear in the same file as resource definitions.
+They hand values to people, scripts and other configurations without a search. `docs/setup-guide.md` uses `terraform output -raw instance_id` for every later command, and `public_ip` for check B3. The second needs care: the address lands in every terminal log and in the state. In the evidence file it is masked (evidence section 1, block OUTPUTS). In a pipeline I would keep it out of the log. The state holds it either way, and local state is a plaintext file ([Manage sensitive data](https://developer.hashicorp.com/terraform/language/manage-sensitive-data)).
 
 ---
 
-**Q21. How does Terraform determine the order in which resources are created?**
+**Q27. What does Terraform keep in state, and what if this state were lost?**
 
-Terraform builds a directed acyclic graph (DAG) of all resources based on their dependencies. Dependencies are established in two ways:
-
-- **Implicit**: a resource references another resource's attribute (e.g., `vpc_security_group_ids = [aws_security_group.web_sg.id]`). Terraform infers that the security group must be created first.
-- **Explicit**: the `depends_on` meta-argument forces ordering when no attribute reference exists.
-
-In this project, the EC2 instance implicitly depends on the security group via the `aws_security_group.web_sg.id` reference.
-
-**Terraform Dependency Graph**
-
-```mermaid
-graph LR
-    PROV[provider: aws] --> SG[aws_security_group\nweb_sg]
-    PROV --> EC2[aws_instance\nweb]
-    SG -->|implicit dependency\nvpc_security_group_ids ref| EC2
-```
+The mapping between the addresses in the code and the real resources ([Purpose of Terraform State](https://developer.hashicorp.com/terraform/language/state/purpose)). Without it the instance runs on and costs money, and the next plan wants to create another. The way back is to find both by the `Project` tag and bring them in with `import` blocks, shown in sections 6 and 7 of `docs/troubleshooting.md`. The same can happen without a lost file: an apply that is ended while AWS launches the instance can leave one that no state lists.
 
 ---
 
-**Q22. What are Terraform output values used for?**
+**Q28. What is drift, and which drift would Terraform see in this project?**
 
-Outputs expose resource attributes after apply — here `instance_id` and `public_ip`. They serve multiple purposes:
+Drift is a difference between the real resource and the code that comes from a change outside Terraform. A plan first reads the current state of the existing objects and then compares it with the configuration ([terraform plan](https://developer.hashicorp.com/terraform/cli/commands/plan)). What it can compare is what the code declares.
 
-1. Human inspection via `terraform output`
-2. Consumed by parent modules via `module.<name>.<output>` for module composition
-3. Read by CI/CD pipeline steps to pass values (e.g., IP address) to subsequent deployment scripts
-4. Queried programmatically with `terraform output -json` for automation
+| Change made by hand | Seen by a plan? | Why |
+|---|---|---|
+| An inbound rule added to the group | Yes | `ingress = []` is written in `main.tf` |
+| The token of the metadata service made optional | Yes | `http_tokens` is written in `main.tf` |
+| The CPU credit option set to `standard` | No | It is not in the code, and the provider detects drift of it only then ([aws_instance](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/instance)) |
+| Something changed on the disk | No | Terraform looks at the resource and not into it |
 
----
-
-**Q23. What is a `terraform.tfvars` file and how is it used?**
-
-`terraform.tfvars` is an automatically loaded variable definition file. It provides values for variables declared in `variables.tf` without requiring CLI `-var` flags. For multi-environment workflows, separate files such as `dev.tfvars` and `prod.tfvars` are used and passed explicitly with `-var-file=prod.tfvars`. This keeps environment-specific values (instance type, region, tags) separate from the variable schema definition.
+The first row is why an empty list stands in the code. Deployment-01 made no change by hand, so this answer rests on the code and the linked pages and not on evidence.
 
 ---
 
-## Production Architecture Considerations
+## Security
 
-**Q24. What would you change to make this configuration production-ready?**
+**Q29. What is IMDSv2, and what did the 401 show?**
 
-- **VPC**: Replace the default VPC with a custom VPC, private application subnets, and a NAT Gateway.
-- **SSH access**: Remove port 22; use AWS Systems Manager Session Manager for shell access without an open inbound port or a key pair.
-- **Remote state**: Migrate `terraform.tfstate` to an S3 backend with DynamoDB state locking to support team workflows and prevent concurrent apply conflicts.
-- **IAM instance profile**: Attach a least-privilege IAM role to the instance for AWS API access (S3, Secrets Manager, Parameter Store) rather than embedding credentials.
-- **Key pair management**: Store the private key in AWS Secrets Manager or Parameter Store rather than on local disk.
-- **AMI management**: Pin the AMI via a data source filtered to a specific patch release, with a separate pipeline process for rotating AMIs.
-- **Tagging**: Enforce a consistent tag strategy (`Environment`, `Owner`, `CostCentre`, `ManagedBy`) via variable-driven `default_tags` in the provider block.
+The instance metadata service tells software on the instance about it, and hands out the temporary credentials of its role if it has one. In version 2 a caller first asks for a token and sends it with each request. `main.tf` requires that (`docs/design-decisions.md`, decision 4). The startup script then asked once without a token and got 401 (evidence section 3, block B2). So the setting was not only read back but tried. It matters because a flaw that makes an application fetch a URL for a stranger can usually send only a simple request.
 
 ---
 
-**Q25. How would you manage multiple environments (dev, staging, prod) with this configuration?**
+**Q30. The provider's page says the hop limit defaults to 1. You measured 2. Who is right?**
 
-Two common approaches:
-
-1. **Separate state files with `tfvars`**: one Terraform configuration with `dev.tfvars`, `staging.tfvars`, `prod.tfvars` files containing environment-specific variable values. Each environment is initialised against a separate S3 backend path. This is explicit and easy to audit.
-
-2. **Terraform workspaces**: `terraform workspace new dev` creates an isolated state namespace within the same backend. Variable values are controlled using `terraform.workspace` conditionals. Workspaces work best when environments are structurally identical; they become fragile when environments diverge significantly in resource configuration.
-
-For most production platforms, separate directories or separate state files per environment provide more explicit isolation and a safer blast radius.
+Both, about different things. The hop limit is the number of network hops the token response may make. When neither the launch nor the account sets it, an image with `imds-support` set to `v2.0` makes it 2 ([Configure the Instance Metadata Service options](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-options.html)), and Amazon Linux 2023 is such an image ([Transition to using Instance Metadata Service Version 2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-transition-to-version-2.html)). The instance read back 2 (evidence section 2, block I4). The lesson is to read a value that the code does not set, and to set it once it matters (`docs/design-decisions.md`, decision 4).
 
 ---
 
-**Q26. How would you convert this configuration into a reusable Terraform module?**
+**Q31. The instance has no instance profile. When would it get one, and what would be in it?**
 
-Extract the resources into a `modules/ec2-instance/` directory, expose input variables for the instance type, AMI ID, subnet ID, security group IDs, key name, and tags, and output the instance ID and public IP. Callers instantiate the module with:
+When something on it has to call AWS. The profile is the container for an IAM role, and the software gets temporary credentials from it, so that no access key lies on the disk ([IAM roles for Amazon EC2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-roles-for-amazon-ec2.html)). The role gets the actions that one application needs, on the resources it needs, and nothing with a wildcard for convenience. Until then the best permission is none: deployment-01 read back no profile (evidence section 2, block I6).
+
+---
+
+**Q32. How do you give a password to an instance like this?**
+
+Not through `user_data`. It is an attribute of the instance, and whoever may describe the instance's attributes can read it ([Run commands when you launch an EC2 instance with user data input](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)). Not through a variable either, because plan and state hold resource attributes, and local state is a plaintext file ([Manage sensitive data](https://developer.hashicorp.com/terraform/language/manage-sensitive-data)). The instance gets a role that may read one secret from a secret store, and fetches it at run time. This project has no secret; its script holds none, and the line it writes holds status codes only (`docs/design-decisions.md`, decision 8).
+
+---
+
+**Q33. What did you do to keep the attack surface small, and does that make the project compliant?**
+
+No way in, no key, no role, a token for the metadata, an encrypted disk, and a supported system (`docs/design-decisions.md`, decisions 2, 3, 4 and 5). What is still open is the way out: the outbound rule allows everything, which is convenient and more than the script needs. As for compliance: no claim. The checks show one instance at one moment (evidence section 2, blocks I1 to I6). An auditor asks for rules that hold and records over time, and those would come from services outside this project.
+
+---
+
+## Production Readiness
+
+**Q34. What would you change before this runs something real?**
+
+In this order: a subnet of a VPC made for it, private where possible (decision 1); Session Manager in place of no access at all (decision 2); a tested image passed in by ID (decision 3); an instance role for the application, and with it a hop limit set in the code (decision 4); remote state (decision 10). And one change of thinking: not one instance but a group that can lose one. The decisions are in `docs/design-decisions.md`.
+
+---
+
+**Q35. This project keeps state locally. Why, and what is the production answer?**
+
+Locally because one person applies and destroys it in one sitting (`docs/design-decisions.md`, decision 10). The local backend locks the state with system APIs on the local file system ([Backend Type: local](https://developer.hashicorp.com/terraform/language/backend/local)), which helps nobody on another machine. The production answer is a remote backend with locking and encryption. The S3 backend locks with `use_lockfile`, and HashiCorp highly recommends Bucket Versioning on the state bucket, so that the state can be recovered after an accident ([Backend Type: s3](https://developer.hashicorp.com/terraform/language/backend/s3)).
+
+---
+
+**Q36. How would you run this for dev, staging and production?**
+
+One configuration, one state per environment, and one variable definition file for each. `aws_region`, `project_name` and `instance_type` are variables in `variables.tf` already, and the names and the `Project` tag follow `project_name`, so two copies do not collide in one VPC (`docs/design-decisions.md`, decision 9). A `-var` option on the command line takes precedence over a file ([Use input variables to add module arguments](https://developer.hashicorp.com/terraform/language/values/variables)). Terraform workspaces also keep one state per copy, but HashiCorp says they are not appropriate where separate credentials and access controls are needed ([State: Workspaces](https://developer.hashicorp.com/terraform/language/state/workspaces)). The network would have to become a variable first: with the default VPC all environments would share one.
+
+---
+
+**Q37. How would you turn this into a module, and is it worth it?**
+
+Move the two resources into a folder of their own and make what varies the interface: the VPC, the subnet, the image ID, the type and the name. The data sources stay with the caller, so that the module does not decide about the network. The `provider` block does not move either: a module meant to be shared must not hold one ([Providers Within Modules](https://developer.hashicorp.com/terraform/language/modules/develop/providers)).
 
 ```hcl
-module "web_server" {
-  source        = "../../modules/ec2-instance"
+module "app_server" {
+  source        = "../modules/ec2-instance"
+  project_name  = "<name>"
+  subnet_id     = "<subnet-id>"
+  ami_id        = "<image-id>"
   instance_type = "t3.micro"
-  ami_id        = "ami-0c02fb55956c7d316"
-  subnet_id     = module.vpc.private_subnet_ids[0]
-  tags          = { Environment = "prod" }
 }
 ```
 
-This enforces consistent provisioning patterns across all EC2 instances in the platform without duplicating resource definitions.
+This is an example; the repository has no such module folder. The caller reads the results as `module.app_server.instance_id` ([module block reference](https://developer.hashicorp.com/terraform/language/block/module)). For an instance that already runs, a `moved` block tells Terraform about the new address, so that it does not destroy and create it again ([Refactor modules](https://developer.hashicorp.com/terraform/language/modules/develop/refactoring)). HashiCorp advises against modules that only wrap a single resource ([Creating Modules](https://developer.hashicorp.com/terraform/language/modules/develop)). A closed instance with its group, token and encryption is a little more than that, and it pays off with the second caller.
 
 ---
 
-**Q27. What is an IAM instance profile and why is it important for EC2?**
+## DevOps and Platform Engineering
 
-An IAM instance profile is the mechanism for attaching an IAM role to an EC2 instance. It allows the instance — and any process running on it — to call AWS APIs (e.g., read from S3, write to CloudWatch, retrieve secrets) without storing AWS credentials on the instance. The EC2 metadata endpoint (`169.254.169.254`) provides temporary rotating credentials automatically. This is the AWS-recommended alternative to embedding `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in environment variables or application config files.
+**Q38. How would you put a change to this instance into a pipeline?**
 
----
+Plan and apply as two steps with a review between them. The pipeline runs `terraform init -lockfile=readonly`, which leaves the lock file unchanged and still verifies the checksums ([terraform init](https://developer.hashicorp.com/terraform/cli/commands/init)), then `terraform fmt -check`, `terraform validate` and `terraform plan` with `-input=false` and `-out` ([terraform plan](https://developer.hashicorp.com/terraform/cli/commands/plan)). A person, or a policy check, reads the plan; here that means any inbound rule, the image and any line that would replace the instance. The apply step runs that file and nothing else ([terraform apply](https://developer.hashicorp.com/terraform/cli/commands/apply)). After it, the three checks of `docs/setup-guide.md`, step 8, run as a gate.
 
-## Infrastructure Best Practices
-
-**Q28. What is infrastructure as code (IaC) and why use Terraform over manual console provisioning?**
-
-IaC declares infrastructure in version-controlled configuration files rather than clicking through consoles. Benefits include:
-
-- **Reproducibility**: identical environments from the same code
-- **Auditability**: changes tracked in git with author, timestamp, and rationale
-- **Automation**: apply via CI/CD pipeline without human intervention
-- **Drift detection**: `terraform plan` surfaces unauthorised manual changes
-
-Terraform specifically is provider-agnostic, uses a declarative HCL syntax, and provides a `plan` step that previews exact changes before execution — something CloudFormation does not offer natively.
-
----
-
-**Q29. What is configuration drift and how does Terraform detect and correct it?**
-
-Drift occurs when the actual state of a resource in AWS diverges from what is recorded in Terraform state — typically caused by manual console changes. `terraform plan` detects drift by refreshing state against the live AWS API and comparing against the desired configuration. Running `terraform apply` corrects drift by bringing the real resource back into alignment. For automated drift detection, `terraform plan` can be run on a schedule in CI and alerts raised when a non-empty diff is detected.
-
----
-
-**Q30. What is the AWS Well-Architected Framework Security Pillar principle most relevant to this project?**
-
-**"Reduce attack surface"** — enforced here through a minimal security group (only required ports open) and the recommendation to remove SSH in favour of SSM Session Manager. Secondary principles include:
-
-- **"Implement a strong identity foundation"** — IAM instance profiles for credential-free API access
-- **"Protect data in transit"** — HTTPS on port 443 and SSH key authentication
-- **"Enable traceability"** — CloudWatch Agent and VPC Flow Logs for network and application visibility
-
----
-
-**Q31. What is the principle of least privilege and how does it apply to EC2 IAM instance profiles?**
-
-Grant only the minimum IAM permissions necessary for a given role. For an EC2 instance profile, this means scoping the attached IAM role to:
-
-- Specific actions (`s3:GetObject`, `ssm:GetParameter`)
-- Specific resources (exact ARNs of the buckets or parameters used)
-- Specific conditions (`aws:SourceVpc` or `aws:RequestedRegion`)
-
-Avoid `*` actions or `*` resources except for read-only, low-risk services like CloudWatch metrics publishing. Regularly review attached policies using IAM Access Analyzer to identify over-permissive grants.
-
----
-
-## DevOps and Platform Engineering Considerations
-
-**Q32. How would you integrate EC2 instance provisioning into a CI/CD pipeline?**
-
-A typical pipeline for infrastructure changes:
-
-1. **PR trigger**: `terraform fmt -check` and `terraform validate` on every pull request
-2. **Plan stage**: `terraform plan -out=tfplan` — output saved as a pipeline artefact for review
-3. **Approval gate**: mandatory human approval (or automated policy check with Sentinel/OPA) before apply
-4. **Apply stage**: `terraform apply tfplan` — exactly what was reviewed is applied
-5. **Post-apply**: `terraform output -json` captured and published to downstream pipeline stages
-
-State is stored in S3 with DynamoDB locking. The pipeline IAM role is scoped to the specific resources it provisions.
-
-**Terraform Infrastructure CI/CD Pipeline**
+**From Change to Proof**
 
 ```mermaid
 flowchart TD
-    PR[Pull Request] --> FMT[terraform fmt -check]
-    FMT --> VAL[terraform validate]
-    VAL --> PLAN[terraform plan -out=tfplan\nartefact saved]
-    PLAN --> GATE[Approval gate\nhuman review or Sentinel/OPA]
-    GATE -->|Approved| APPLY[terraform apply tfplan]
-    GATE -->|Rejected| FAIL[Pipeline blocked]
-    APPLY --> OUT[terraform output -json\npublished to downstream stages]
+    P[Pull request] --> V[fmt, validate]
+    V --> L[plan, saved as a file]
+    L --> R{Review of the plan}
+    R -->|rejected| P
+    R -->|approved| A[apply of that file]
+    A --> C[Checks B1, B2 and B3]
 ```
 
 ---
 
-**Q33. How would you monitor an EC2 instance post-deployment?**
+**Q39. How would you monitor this instance?**
 
-Multiple layers:
-
-- **CloudWatch Metrics**: CPU, network, and disk I/O are published by default every 5 minutes (detailed monitoring reduces this to 1 minute).
-- **CloudWatch Agent**: installs on the instance to publish memory utilisation and custom application logs, which are not available by default.
-- **CloudWatch Alarms**: trigger SNS notifications or Auto Scaling actions when thresholds are breached.
-- **VPC Flow Logs**: capture network traffic metadata at the ENI level for security investigation.
-- **AWS Systems Manager Inventory**: tracks installed software, running services, and OS patch compliance without SSH.
-
-In Terraform, these are provisioned alongside the instance using `aws_cloudwatch_metric_alarm` and the CloudWatch Agent SSM document.
+From outside first. EC2 sends metrics such as `CPUUtilization` to CloudWatch, by default with one data point for 5 minutes, and for 1 minute with detailed monitoring ([CloudWatch metrics that are available for your instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/viewing_metrics_with_cloudwatch.html)). An alarm on the status check metrics, `StatusCheckFailed_System` and `StatusCheckFailed_Instance`, says that the host or the instance has a problem ([Status checks for Amazon EC2 instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitoring-system-instance-status-check.html)). For a T3 instance in unlimited mode I would add `CPUSurplusCreditsCharged`, because it shows the extra cost ([Unlimited mode concepts for burstable performance instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode-concepts.html)). What the operating system knows, such as free disk space and logs, needs an agent on the instance and with it a role. `main.tf` declares no alarm: what this project has is a check at one moment (evidence section 3, block B1).
 
 ---
 
-**Q34. What is the difference between vertical and horizontal scaling for EC2, and how does Terraform support each?**
+**Q40. The load grows. Do you make the instance larger, or do you add more, and what changes in the code?**
 
-- **Vertical scaling**: change the `instance_type` to a larger size (e.g., `t3.micro` → `m6i.large`). Requires a stop/start cycle. In Terraform, updating `instance_type` triggers an in-place update for EBS-backed instances.
-- **Horizontal scaling**: add more instances. In Terraform, this is managed with `aws_autoscaling_group` + `aws_launch_template`, which define desired count and scaling policies. Auto Scaling distributes instances across multiple Availability Zones for resilience.
-
-For stateless application tiers, horizontal scaling is preferred — it increases fault tolerance and avoids single-instance downtime windows during resizing.
-
----
-
-**Q35. What is a Launch Template and how does it differ from a Launch Configuration?**
-
-| Feature | Launch Template | Launch Configuration |
-|---------|----------------|---------------------|
-| Versioning | Supports multiple named versions | No versioning; immutable |
-| Instance types | Mixed instances policy (multiple types) | Single instance type only |
-| T3 unlimited credits | Supported | Not supported |
-| AWS recommendation | Current standard | Deprecated — no new feature support |
-
-Launch Templates are the modern standard for Auto Scaling Groups and Spot Fleet requests. In new Terraform configurations, always use `aws_launch_template` over `aws_launch_configuration`.
-
----
-
-**Q36. How would you handle secrets (e.g., database passwords, API keys) on an EC2 instance provisioned by Terraform?**
-
-Never store secrets in Terraform variables, `tfvars` files, or `user_data` scripts — all are stored in plain text in state. The recommended pattern:
-
-1. Store the secret in **AWS Secrets Manager** or **SSM Parameter Store** (SecureString).
-2. Attach an **IAM instance profile** with `secretsmanager:GetSecretValue` or `ssm:GetParameter` permission scoped to the specific secret ARN.
-3. At runtime, the application retrieves the secret via the AWS SDK using the instance's metadata credentials.
-
-This means the secret is never stored on the instance disk, never appears in Terraform state, and is rotatable without redeploying the instance.
-
----
+Larger is one variable and a pause: a new `instance_type` stops and starts the instance ([aws_instance](https://registry.terraform.io/providers/hashicorp/aws/5.100.0/docs/resources/instance)). It ends at the largest type and leaves one point of failure. More is a different design: a launch template that holds what `aws_instance` holds here, and an Auto Scaling group over several zones that starts instances from it. A launch template and not a launch configuration, which AWS strongly recommends not to use ([AWS::AutoScaling::LaunchConfiguration](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-autoscaling-launchconfiguration.html)). This project is ready for that in one respect: nothing on the instance is kept, it needs no login, and it reports by itself that it came up (`docs/design-decisions.md`, decision 8).
