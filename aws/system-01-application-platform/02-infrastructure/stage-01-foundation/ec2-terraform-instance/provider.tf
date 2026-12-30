@@ -1,16 +1,15 @@
-/*
-File: provider.tf
-
-Purpose:
-Configures the AWS provider used by Terraform to interact with AWS services.
-
-This provider block specifies which AWS region the infrastructure
-resources will be created in.
-
-Authentication is handled using AWS CLI credentials configured
-locally in the environment.
-*/
+# provider.tf
+# Configures the AWS provider used by Terraform.
+# This defines which AWS region Terraform will deploy resources into.
 
 provider "aws" {
   region = var.aws_region
+
+  default_tags {
+    tags = {
+      Project   = var.project_name
+      Tier      = "tier2"
+      ManagedBy = "terraform"
+    }
+  }
 }
