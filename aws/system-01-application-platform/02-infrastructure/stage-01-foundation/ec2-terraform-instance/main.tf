@@ -1,32 +1,30 @@
-/*
-File: main.tf
+# main.tf
+# Defines one EC2 instance in the default VPC and the security group it uses
 
-Purpose:
-Defines infrastructure resources for the EC2 Terraform project.
+data "aws_vpc" "default" {
+  default = true
+}
 
-Resources created:
-1. Security Group for SSH access
-2. EC2 instance using the security group
+data "aws_ami" "amazon_linux" {
+  most_recent = true
+  owners      = ["amazon"]
 
-This project demonstrates basic compute provisioning using Terraform
-as part of the Tier-1 DevOps platform engineering roadmap.
-*/
-
-# Security Group for EC2 SSH access
-resource "aws_security_group" "ec2_security_group" {
-
-  name        = "tier1-ec2-sg"
-  description = "Allow SSH access for Tier1 EC2 instance"
-
-  ingress {
-    description = "SSH Access"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.*-kernel-6.18-x86_64"]
   }
+}
+
+resource "aws_security_group" "ec2_security_group" {
+  name        = "${var.project_name}-sg"
+  description = "No inbound rule. All outbound traffic is allowed"
+  vpc_id      = data.aws_vpc.default.id
+
+  # Written as an empty list, so that a rule added by hand shows up in the next plan.
+  ingress = []
 
   egress {
+    description = "All outbound traffic"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
@@ -34,26 +32,47 @@ resource "aws_security_group" "ec2_security_group" {
   }
 
   tags = {
-    Name        = "tier1-ec2-sg"
-    Environment = "foundation"
-    Project     = "tier1-devops-platform"
+    Name = "${var.project_name}-sg"
   }
 }
 
+resource "aws_instance" "ec2_instance" {
+  ami                    = data.aws_ami.amazon_linux.id
+  instance_type          = var.instance_type
+  vpc_security_group_ids = [aws_security_group.ec2_security_group.id]
 
-# EC2 Instance
-resource "aws_instance" "tier1_ec2_instance" {
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
 
-  ami           = "ami-0c02fb55956c7d316"
-  instance_type = var.instance_type
+  root_block_device {
+    volume_type = "gp3"
+    encrypted   = true
+  }
 
-  vpc_security_group_ids = [
-    aws_security_group.ec2_security_group.id
-  ]
+  # Runs once, at the first boot. It writes one labelled line to the console: the
+  # operating system, the status code of one HTTPS request to the EC2 endpoint of
+  # the Region, and the status code of a metadata request without a token.
+  # The line holds no address and no secret.
+  user_data = <<-EOT
+    #!/bin/bash
+    os_id="$(. /etc/os-release && echo "$ID-$VERSION_ID")"
+    https_status=000
+    attempt=0
+    while [ "$attempt" -lt 30 ]; do
+      attempt=$((attempt + 1))
+      https_status="$(curl -s -o /dev/null -w '%%{http_code}' --max-time 5 https://ec2.${var.aws_region}.amazonaws.com/)"
+      if [ "$https_status" != "000" ]; then
+        break
+      fi
+      sleep 10
+    done
+    metadata_v1="$(curl -s -o /dev/null -w '%%{http_code}' --max-time 5 http://169.254.169.254/latest/meta-data/)"
+    echo "EC2-STARTUP-CHECK os=$os_id https_status=$https_status metadata_v1_status=$metadata_v1 attempts=$attempt" > /dev/console
+  EOT
 
   tags = {
-    Name        = "tier1-ec2-instance"
-    Environment = "foundation"
-    Project     = "tier1-devops-platform"
+    Name = var.project_name
   }
 }

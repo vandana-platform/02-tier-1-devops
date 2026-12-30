@@ -1,0 +1,228 @@
+Evidence file ec2-terraform-instance-deployment-01.txt
+Project T2-AWS-01 ec2-terraform-instance. Every line below was produced by deployment-01 of this project.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>, the public IPv4 address of the instance as <PUBLIC_IP_A>.
+Not masked: resource IDs. Left out: private addresses, which no command asked for.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+A line that begins with the word request is one connection the script tried itself.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color ec2-terraform-instance-deployment-01.tfplan
+Apply complete! Resources: 2 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 2, from terraform state list; the two data sources are left out:
+  aws_instance.ec2_instance
+  aws_security_group.ec2_security_group
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+instance_id = "i-0d071b8ecbd161e2f"
+public_ip = "<PUBLIC_IP_A>"
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws ec2 describe-instances --instance-ids i-0d071b8ecbd161e2f --query 'Reservations[0].Instances[0].{State:State.Name,Type:InstanceType,Image:ImageId,Vpc:VpcId,Subnet:SubnetId,Zone:Placement.AvailabilityZone,Groups:SecurityGroups[].GroupId}' --output json
+{
+    "State": "running",
+    "Type": "t3.micro",
+    "Image": "ami-03bb220679d2049ac",
+    "Vpc": "vpc-051cf3bacc1eff110",
+    "Subnet": "subnet-0de878207c70e2512",
+    "Zone": "us-east-1c",
+    "Groups": [
+        "sg-03bff8672e3d9df76"
+    ]
+}
+$ aws ec2 describe-vpcs --vpc-ids vpc-051cf3bacc1eff110 --query 'Vpcs[0].IsDefault' --output json
+true
+$ aws ec2 describe-subnets --subnet-ids subnet-0de878207c70e2512 --query 'Subnets[0].{DefaultForItsZone:DefaultForAz,AssignsPublicAddress:MapPublicIpOnLaunch,Zone:AvailabilityZone}' --output json
+{
+    "DefaultForItsZone": true,
+    "AssignsPublicAddress": true,
+    "Zone": "us-east-1c"
+}
+result of I1: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws ec2 describe-images --image-ids ami-03bb220679d2049ac --query 'Images[0].{Image:ImageId,Name:Name,Owner:ImageOwnerAlias,Architecture:Architecture}' --output json
+{
+    "Image": "ami-03bb220679d2049ac",
+    "Name": "al2023-ami-2023.12.20261219.0-kernel-6.18-x86_64",
+    "Owner": "amazon",
+    "Architecture": "x86_64"
+}
+result of I2: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws ec2 describe-security-groups --group-ids sg-03bff8672e3d9df76 --query 'SecurityGroups[0].{Name:GroupName,Description:Description,Inbound:IpPermissions,Outbound:IpPermissionsEgress[].{Protocol:IpProtocol,To:IpRanges[].CidrIp,ToIpv6:Ipv6Ranges[].CidrIpv6}}' --output json
+{
+    "Name": "tier2-ec2-terraform-instance-sg",
+    "Description": "No inbound rule. All outbound traffic is allowed",
+    "Inbound": [],
+    "Outbound": [
+        {
+            "Protocol": "-1",
+            "To": [
+                "0.0.0.0/0"
+            ],
+            "ToIpv6": []
+        }
+    ]
+}
+result of I3: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws ec2 describe-instances --instance-ids i-0d071b8ecbd161e2f --query 'Reservations[0].Instances[0].{Metadata:MetadataOptions.{Endpoint:HttpEndpoint,Token:HttpTokens,HopLimit:HttpPutResponseHopLimit},RootVolumes:BlockDeviceMappings[].Ebs.VolumeId}' --output json
+{
+    "Metadata": {
+        "Endpoint": "enabled",
+        "Token": "required",
+        "HopLimit": 2
+    },
+    "RootVolumes": [
+        "vol-0fd973981cc7ef0c3"
+    ]
+}
+$ aws ec2 describe-volumes --volume-ids vol-0fd973981cc7ef0c3 --query 'Volumes[].{Type:VolumeType,SizeGiB:Size,Encrypted:Encrypted,State:State,DeletedWithInstance:Attachments[0].DeleteOnTermination}' --output json
+[
+    {
+        "Type": "gp3",
+        "SizeGiB": 8,
+        "Encrypted": true,
+        "State": "in-use",
+        "DeletedWithInstance": true
+    }
+]
+hop limit of the metadata service: 2; the code does not declare it
+result of I4: PASS
+-- END BLOCK --
+-- BLOCK I5 --
+$ aws ec2 describe-tags --filters Name=resource-id,Values=i-0d071b8ecbd161e2f --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-ec2-terraform-instance"
+    ],
+    [
+        "Project",
+        "tier2-ec2-terraform-instance"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=sg-03bff8672e3d9df76 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-ec2-terraform-instance-sg"
+    ],
+    [
+        "Project",
+        "tier2-ec2-terraform-instance"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=vol-0fd973981cc7ef0c3 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Project",
+        "tier2-ec2-terraform-instance"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+read in this order: the instance, the security group, the root volume; the root volume has no Name tag
+result of I5: PASS
+-- END BLOCK --
+-- BLOCK I6 --
+$ aws ec2 describe-instances --instance-ids i-0d071b8ecbd161e2f --query 'Reservations[0].Instances[0].{KeyPair:KeyName,InstanceProfile:IamInstanceProfile,PublicAddress:PublicIpAddress}' --output json
+{
+    "KeyPair": null,
+    "InstanceProfile": null,
+    "PublicAddress": "<PUBLIC_IP_A>"
+}
+$ aws ec2 describe-instance-credit-specifications --instance-ids i-0d071b8ecbd161e2f --query 'InstanceCreditSpecifications[0].CpuCredits' --output text
+unlimited
+CPU credit option: unlimited; the code does not declare it
+result of I6: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+$ aws ec2 describe-instance-status --instance-ids i-0d071b8ecbd161e2f --query 'InstanceStatuses[0].{State:InstanceState.Name,System:SystemStatus.Status,Instance:InstanceStatus.Status}' --output json
+{
+    "State": "running",
+    "System": "ok",
+    "Instance": "ok"
+}
+the command was repeated until both checks had passed; the last of 1 answers is shown
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+$ aws ec2 get-console-output --instance-id i-0d071b8ecbd161e2f --latest --query Output --output text
+EC2-STARTUP-CHECK os=amzn-2023 https_status=301 metadata_v1_status=401 attempts=1
+of the console output only this text, from the label on, is kept
+the startup script reached https://ec2.us-east-1.amazonaws.com/ over HTTPS and was answered with the status 301
+a request to the metadata service without a token was answered with the status 401
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+request: one TCP connection to github.com, port 22, from the machine that ran this script
+answer: connected
+request: one TCP connection to <PUBLIC_IP_A>, port 22, from the same machine
+answer: no answer within 10 seconds
+result of B3: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+the destroy script ran the command of this block after one typed yes given to the script
+$ terraform destroy -input=false -no-color -auto-approve
+Destroy complete! Resources: 2 destroyed.
+resource addresses in the state directly before the destroy, 2, from terraform state list; the two data sources are left out:
+  aws_instance.ec2_instance
+  aws_security_group.ec2_security_group
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource, the instance was read as terminated or absent and the security group as absent
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check of the account after the destroy; AWS still lists a terminated instance for a while
+the instance i-0d071b8ecbd161e2f: terminated
+its root volume vol-0fd973981cc7ef0c3: absent
+its network interface eni-00e4fbdfed451e725: absent
+a security group named tier2-ec2-terraform-instance-sg: absent
+an instance that is not terminated, with the tag Project = tier2-ec2-terraform-instance: absent
+a volume with the tag Project = tier2-ec2-terraform-instance: absent
+an Elastic IP address in us-east-1: absent
+an instance or a network interface in the default VPC, which stays, vpc-051cf3bacc1eff110: absent
+the local state lists no resource: yes
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent or terminated at the first read and were read again: none
+result of the cleanup: PASS, nothing of this deployment is left running
+-- END BLOCK --

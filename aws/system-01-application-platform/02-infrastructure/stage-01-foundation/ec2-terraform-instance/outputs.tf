@@ -1,20 +1,12 @@
-/*
-File: outputs.tf
-
-Purpose:
-Defines output values that Terraform will display after infrastructure
-is successfully provisioned.
-
-These outputs provide useful information about created resources
-such as instance ID and public IP address.
-*/
+# outputs.tf
+# Defines outputs that Terraform will display after resources are created
 
 output "instance_id" {
-  description = "ID of the EC2 instance created by Terraform"
-  value       = aws_instance.tier1_ec2_instance.id
+  description = "ID of the EC2 instance"
+  value       = aws_instance.ec2_instance.id
 }
 
 output "public_ip" {
-  description = "Public IP address of the EC2 instance"
-  value       = aws_instance.tier1_ec2_instance.public_ip
+  description = "Public IPv4 address of the EC2 instance, assigned by its default subnet"
+  value       = aws_instance.ec2_instance.public_ip
 }
