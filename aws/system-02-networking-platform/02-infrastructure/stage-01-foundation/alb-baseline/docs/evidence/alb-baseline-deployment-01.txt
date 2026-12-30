@@ -1,0 +1,497 @@
+Evidence file alb-baseline-deployment-01.txt
+Project T2-AWS-07 alb-baseline. Every line below was produced by deployment-01 of this project, made with the test fixture on.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>, also inside each ARN.
+Not masked: resource IDs and the DNS name of the load balancer. Left out: public and private addresses, which no command asked for.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+A line that begins with the word request is one connection the script tried itself.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color alb-baseline-deployment-01.tfplan
+Apply complete! Resources: 9 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 9, from terraform state list; the data sources are left out:
+  aws_instance.fixture[0]
+  aws_instance.fixture[1]
+  aws_lb.main
+  aws_lb_listener.http
+  aws_lb_target_group.main
+  aws_lb_target_group_attachment.fixture[0]
+  aws_lb_target_group_attachment.fixture[1]
+  aws_security_group.alb_sg
+  aws_security_group.fixture[0]
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+alb_arn = "arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:loadbalancer/app/tier2-alb-baseline-alb/ad12fb5ee184bdda"
+alb_dns_name = "tier2-alb-baseline-alb-511369086.us-east-1.elb.amazonaws.com"
+alb_security_group_id = "sg-0bf0dbdaa1e779f77"
+target_group_arn = "arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:targetgroup/tier2-alb-baseline-tg/9ff71853e914f8da"
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws elbv2 describe-load-balancers --load-balancer-arns arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:loadbalancer/app/tier2-alb-baseline-alb/ad12fb5ee184bdda --query 'LoadBalancers[0].{Name:LoadBalancerName,State:State.Code,Scheme:Scheme,Type:Type,Vpc:VpcId,Zones:sort_by(AvailabilityZones,&ZoneName)[].{Zone:ZoneName,Subnet:SubnetId},SecurityGroups:SecurityGroups,DnsName:DNSName}' --output json
+{
+    "Name": "tier2-alb-baseline-alb",
+    "State": "active",
+    "Scheme": "internet-facing",
+    "Type": "application",
+    "Vpc": "vpc-051cf3bacc1eff110",
+    "Zones": [
+        {
+            "Zone": "us-east-1a",
+            "Subnet": "subnet-018a598ba9c44d495"
+        },
+        {
+            "Zone": "us-east-1b",
+            "Subnet": "subnet-0dcf8f5eaecd2e1d5"
+        }
+    ],
+    "SecurityGroups": [
+        "sg-0bf0dbdaa1e779f77"
+    ],
+    "DnsName": "tier2-alb-baseline-alb-511369086.us-east-1.elb.amazonaws.com"
+}
+$ aws ec2 describe-subnets --subnet-ids subnet-018a598ba9c44d495 subnet-0dcf8f5eaecd2e1d5 --query 'sort_by(Subnets,&AvailabilityZone)[].{Subnet:SubnetId,Zone:AvailabilityZone,DefaultForItsZone:DefaultForAz,Vpc:VpcId}' --output json
+[
+    {
+        "Subnet": "subnet-018a598ba9c44d495",
+        "Zone": "us-east-1a",
+        "DefaultForItsZone": true,
+        "Vpc": "vpc-051cf3bacc1eff110"
+    },
+    {
+        "Subnet": "subnet-0dcf8f5eaecd2e1d5",
+        "Zone": "us-east-1b",
+        "DefaultForItsZone": true,
+        "Vpc": "vpc-051cf3bacc1eff110"
+    }
+]
+result of I1: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws elbv2 describe-listeners --load-balancer-arn arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:loadbalancer/app/tier2-alb-baseline-alb/ad12fb5ee184bdda --query 'Listeners[].{Listener:ListenerArn,Port:Port,Protocol:Protocol,Actions:DefaultActions[].{Type:Type,TargetGroup:TargetGroupArn}}' --output json
+[
+    {
+        "Listener": "arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:listener/app/tier2-alb-baseline-alb/ad12fb5ee184bdda/795d70fea11f633b",
+        "Port": 80,
+        "Protocol": "HTTP",
+        "Actions": [
+            {
+                "Type": "forward",
+                "TargetGroup": "arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:targetgroup/tier2-alb-baseline-tg/9ff71853e914f8da"
+            }
+        ]
+    }
+]
+result of I2: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws elbv2 describe-target-groups --target-group-arns arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:targetgroup/tier2-alb-baseline-tg/9ff71853e914f8da --query 'TargetGroups[0].{Name:TargetGroupName,Protocol:Protocol,Port:Port,TargetType:TargetType,Vpc:VpcId,HealthCheck:{Enabled:HealthCheckEnabled,Path:HealthCheckPath,IntervalSeconds:HealthCheckIntervalSeconds,TimeoutSeconds:HealthCheckTimeoutSeconds,Healthy:HealthyThresholdCount,Unhealthy:UnhealthyThresholdCount}}' --output json
+{
+    "Name": "tier2-alb-baseline-tg",
+    "Protocol": "HTTP",
+    "Port": 80,
+    "TargetType": "instance",
+    "Vpc": "vpc-051cf3bacc1eff110",
+    "HealthCheck": {
+        "Enabled": true,
+        "Path": "/",
+        "IntervalSeconds": 30,
+        "TimeoutSeconds": 5,
+        "Healthy": 2,
+        "Unhealthy": 3
+    }
+}
+$ aws elbv2 describe-target-health --target-group-arn arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:targetgroup/tier2-alb-baseline-tg/9ff71853e914f8da --query 'sort_by(TargetHealthDescriptions,&Target.Id)[].{Instance:Target.Id,Port:Target.Port,State:TargetHealth.State}' --output json
+[
+    {
+        "Instance": "i-00e5eb7a7360964ae",
+        "Port": 80,
+        "State": "healthy"
+    },
+    {
+        "Instance": "i-0ea5b6815ac73aa4f",
+        "Port": 80,
+        "State": "healthy"
+    }
+]
+read 1 time(s) until the load balancer was active and both targets were healthy
+result of I3: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws ec2 describe-security-groups --group-ids sg-0bf0dbdaa1e779f77 sg-0d09c22921b99a813 --query 'sort_by(SecurityGroups,&GroupName)[].{Group:GroupId,Name:GroupName,Inbound:IpPermissions[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId},Outbound:IpPermissionsEgress[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId}}' --output json
+[
+    {
+        "Group": "sg-0bf0dbdaa1e779f77",
+        "Name": "tier2-alb-baseline-alb-sg",
+        "Inbound": [
+            {
+                "Protocol": "tcp",
+                "From": 80,
+                "To": 80,
+                "Ranges": [
+                    "0.0.0.0/0"
+                ],
+                "Ipv6Ranges": [],
+                "PrefixLists": [],
+                "Groups": []
+            }
+        ],
+        "Outbound": [
+            {
+                "Protocol": "tcp",
+                "From": 80,
+                "To": 80,
+                "Ranges": [
+                    "172.31.0.0/16"
+                ],
+                "Ipv6Ranges": [],
+                "PrefixLists": [],
+                "Groups": []
+            }
+        ]
+    },
+    {
+        "Group": "sg-0d09c22921b99a813",
+        "Name": "tier2-alb-baseline-fixture-sg",
+        "Inbound": [
+            {
+                "Protocol": "tcp",
+                "From": 80,
+                "To": 80,
+                "Ranges": [],
+                "Ipv6Ranges": [],
+                "PrefixLists": [],
+                "Groups": [
+                    "sg-0bf0dbdaa1e779f77"
+                ]
+            }
+        ],
+        "Outbound": []
+    }
+]
+$ aws ec2 describe-vpcs --vpc-ids vpc-051cf3bacc1eff110 --query 'Vpcs[0].{Vpc:VpcId,Default:IsDefault,Range:CidrBlock}' --output json
+{
+    "Vpc": "vpc-051cf3bacc1eff110",
+    "Default": true,
+    "Range": "172.31.0.0/16"
+}
+result of I4: PASS
+-- END BLOCK --
+-- BLOCK I5 --
+$ aws elbv2 describe-tags --resource-arns arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:loadbalancer/app/tier2-alb-baseline-alb/ad12fb5ee184bdda arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:targetgroup/tier2-alb-baseline-tg/9ff71853e914f8da arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:listener/app/tier2-alb-baseline-alb/ad12fb5ee184bdda/795d70fea11f633b --query 'TagDescriptions[].{Resource:ResourceArn,Tags:sort_by(Tags,&Key)[].[Key,Value]}' --output json
+[
+    {
+        "Resource": "arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:loadbalancer/app/tier2-alb-baseline-alb/ad12fb5ee184bdda",
+        "Tags": [
+            [
+                "ManagedBy",
+                "terraform"
+            ],
+            [
+                "Name",
+                "tier2-alb-baseline-alb"
+            ],
+            [
+                "Project",
+                "tier2-alb-baseline"
+            ],
+            [
+                "Tier",
+                "tier2"
+            ]
+        ]
+    },
+    {
+        "Resource": "arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:targetgroup/tier2-alb-baseline-tg/9ff71853e914f8da",
+        "Tags": [
+            [
+                "ManagedBy",
+                "terraform"
+            ],
+            [
+                "Name",
+                "tier2-alb-baseline-tg"
+            ],
+            [
+                "Project",
+                "tier2-alb-baseline"
+            ],
+            [
+                "Tier",
+                "tier2"
+            ]
+        ]
+    },
+    {
+        "Resource": "arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:listener/app/tier2-alb-baseline-alb/ad12fb5ee184bdda/795d70fea11f633b",
+        "Tags": [
+            [
+                "ManagedBy",
+                "terraform"
+            ],
+            [
+                "Name",
+                "tier2-alb-baseline-http"
+            ],
+            [
+                "Project",
+                "tier2-alb-baseline"
+            ],
+            [
+                "Tier",
+                "tier2"
+            ]
+        ]
+    }
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=sg-0bf0dbdaa1e779f77 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-alb-baseline-alb-sg"
+    ],
+    [
+        "Project",
+        "tier2-alb-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=sg-0d09c22921b99a813 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-alb-baseline-fixture-sg"
+    ],
+    [
+        "Project",
+        "tier2-alb-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=i-0ea5b6815ac73aa4f --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-alb-baseline-fixture-1"
+    ],
+    [
+        "Project",
+        "tier2-alb-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=i-00e5eb7a7360964ae --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-alb-baseline-fixture-2"
+    ],
+    [
+        "Project",
+        "tier2-alb-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=vol-05a5d4d741583d824 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Project",
+        "tier2-alb-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=vol-069479db84676c325 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Project",
+        "tier2-alb-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+read in this order: the load balancer, the target group and the listener; the two security groups; the two instances; their two root volumes, which have no Name tag
+result of I5: PASS
+-- END BLOCK --
+-- BLOCK I6 --
+$ aws elbv2 describe-load-balancer-attributes --load-balancer-arn arn:aws:elasticloadbalancing:us-east-1:<AWS_ACCOUNT_ID>:loadbalancer/app/tier2-alb-baseline-alb/ad12fb5ee184bdda --query 'sort_by(Attributes[?Key==`access_logs.s3.enabled` || Key==`deletion_protection.enabled` || Key==`routing.http.drop_invalid_header_fields.enabled`],&Key)[].[Key,Value]' --output json
+[
+    [
+        "access_logs.s3.enabled",
+        "false"
+    ],
+    [
+        "deletion_protection.enabled",
+        "false"
+    ],
+    [
+        "routing.http.drop_invalid_header_fields.enabled",
+        "true"
+    ]
+]
+$ aws ec2 describe-instances --instance-ids i-0ea5b6815ac73aa4f i-00e5eb7a7360964ae --query 'sort_by(Reservations[].Instances[],&Placement.AvailabilityZone)[].{Instance:InstanceId,State:State.Name,Type:InstanceType,Image:ImageId,Zone:Placement.AvailabilityZone,PublicAddress:PublicIpAddress,KeyPair:KeyName,InstanceProfile:IamInstanceProfile,MetadataToken:MetadataOptions.HttpTokens}' --output json
+[
+    {
+        "Instance": "i-0ea5b6815ac73aa4f",
+        "State": "running",
+        "Type": "t3.micro",
+        "Image": "ami-03bb220679d2049ac",
+        "Zone": "us-east-1a",
+        "PublicAddress": null,
+        "KeyPair": null,
+        "InstanceProfile": null,
+        "MetadataToken": "required"
+    },
+    {
+        "Instance": "i-00e5eb7a7360964ae",
+        "State": "running",
+        "Type": "t3.micro",
+        "Image": "ami-03bb220679d2049ac",
+        "Zone": "us-east-1b",
+        "PublicAddress": null,
+        "KeyPair": null,
+        "InstanceProfile": null,
+        "MetadataToken": "required"
+    }
+]
+$ aws ec2 describe-volumes --filters Name=attachment.instance-id,Values=i-0ea5b6815ac73aa4f,i-00e5eb7a7360964ae --query 'sort_by(Volumes,&AvailabilityZone)[].{Volume:VolumeId,Instance:Attachments[0].InstanceId,Type:VolumeType,Encrypted:Encrypted,DeletedWithInstance:Attachments[0].DeleteOnTermination}' --output json
+[
+    {
+        "Volume": "vol-05a5d4d741583d824",
+        "Instance": "i-0ea5b6815ac73aa4f",
+        "Type": "gp3",
+        "Encrypted": true,
+        "DeletedWithInstance": true
+    },
+    {
+        "Volume": "vol-069479db84676c325",
+        "Instance": "i-00e5eb7a7360964ae",
+        "Type": "gp3",
+        "Encrypted": true,
+        "DeletedWithInstance": true
+    }
+]
+result of I6: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+$ curl -s --max-time 10 -w 'status %{http_code}\n' http://tier2-alb-baseline-alb-511369086.us-east-1.elb.amazonaws.com/
+ALB-FIXTURE zone=us-east-1b
+status 200
+the request was made 1 time(s); the last answer is shown
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+the command of B1, run 20 times one after the other
+answers with status 200 and the line of the fixture: 20 of 20
+answers from zone us-east-1a: 11
+answers from zone us-east-1b: 9
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+addresses the DNS name gave: 2; none is shown
+request: one TCP connection to port 80 of each of them; answers: connected, connected
+request: one TCP connection to port 443 of each of them, time limit 10 seconds; answers: no answer, no answer
+result of B3: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+the destroy script ran the command of this block after one typed yes given to the script
+$ terraform destroy -input=false -no-color -auto-approve -var enable_test_fixture=true
+Destroy complete! Resources: 9 destroyed.
+resource addresses in the state directly before the destroy, 9, from terraform state list; the data sources are left out:
+  aws_instance.fixture[0]
+  aws_instance.fixture[1]
+  aws_lb.main
+  aws_lb_listener.http
+  aws_lb_target_group.main
+  aws_lb_target_group_attachment.fixture[0]
+  aws_lb_target_group_attachment.fixture[1]
+  aws_security_group.alb_sg
+  aws_security_group.fixture[0]
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource, and nothing of this project's names or with its tag was found in the account
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check of the account after the destroy; AWS still lists a terminated instance for a while
+a load balancer named tier2-alb-baseline-alb: absent
+a target group named tier2-alb-baseline-tg: absent
+a security group named tier2-alb-baseline-alb-sg: absent
+a security group named tier2-alb-baseline-fixture-sg: absent
+the instance i-0ea5b6815ac73aa4f: terminated
+the instance i-00e5eb7a7360964ae: terminated
+its root volume vol-05a5d4d741583d824: absent
+its root volume vol-069479db84676c325: absent
+an instance that is not terminated, with the tag Project = tier2-alb-baseline: absent
+a volume with the tag Project = tier2-alb-baseline: absent
+an Elastic IP address in us-east-1: absent
+any resource of us-east-1 with the tag Project = tier2-alb-baseline; the tag service still lists 4, each read as gone by its own call: absent
+an instance or a network interface in the default VPC, which stays, vpc-051cf3bacc1eff110: absent
+the local state lists no resource: yes
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent or terminated at the first read and were read again: none
+result of the cleanup: PASS, nothing of this deployment is left running
+-- END BLOCK --
