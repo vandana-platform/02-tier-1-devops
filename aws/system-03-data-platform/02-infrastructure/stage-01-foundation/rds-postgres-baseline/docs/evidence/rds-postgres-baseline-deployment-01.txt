@@ -1,0 +1,763 @@
+Evidence file rds-postgres-baseline-deployment-01.txt
+Project T2-AWS-09 rds-postgres-baseline. Every line below was produced by deployment-01 of this project, made with the test fixture on.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>, also inside each ARN, and as <DB_ENDPOINT_ID> the part of the endpoint that stands for the account and the Region.
+The password of the database is not in this file, and no command of it asks for the password. The test instance read it under its own role and printed fixed words and codes only.
+Not masked: resource IDs, the name RDS gives the secret, the name of the database user and the address range of the code. Left out: the private addresses, which no command asked for.
+Progress lines of the commands were left out. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color rds-postgres-baseline-deployment-01.tfplan
+Apply complete! Resources: 15 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 15, from terraform state list; the data source is left out:
+  aws_db_instance.main
+  aws_db_parameter_group.main
+  aws_db_subnet_group.main
+  aws_iam_instance_profile.fixture[0]
+  aws_iam_role.fixture[0]
+  aws_iam_role_policy.fixture[0]
+  aws_instance.fixture[0]
+  aws_security_group.client
+  aws_security_group.endpoint[0]
+  aws_security_group.fixture[0]
+  aws_security_group.rds
+  aws_subnet.private_a
+  aws_subnet.private_b
+  aws_vpc.main
+  aws_vpc_endpoint.secretsmanager[0]
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+db_endpoint = "tier2-rds-postgres-baseline-db.<DB_ENDPOINT_ID>.us-east-1.rds.amazonaws.com:5432"
+db_instance_id = "db-OURGVKG3UPQJNA5N4K325DKWIE"
+db_master_secret_arn = "arn:aws:secretsmanager:us-east-1:<AWS_ACCOUNT_ID>:secret:rds!db-799e2e6c-9939-453c-a772-b2a8dcc59049-vdqVBA"
+db_port = 5432
+db_subnet_group_name = "tier2-rds-postgres-baseline-subnet-group"
+vpc_id = "vpc-0603ee06964e59be2"
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws rds describe-db-instances --db-instance-identifier tier2-rds-postgres-baseline-db --query 'DBInstances[0].{Name:DBInstanceIdentifier,State:DBInstanceStatus,Engine:Engine,Version:EngineVersion,Class:DBInstanceClass,StorageType:StorageType,StorageGiB:AllocatedStorage,Encrypted:StorageEncrypted,Public:PubliclyAccessible,MultiAZ:MultiAZ,Zone:AvailabilityZone,Database:DBName,User:MasterUsername,Port:Endpoint.Port,BackupDays:BackupRetentionPeriod,DeletionProtection:DeletionProtection,MinorUpgrades:AutoMinorVersionUpgrade,ServerCertificate:CACertificateIdentifier,ParameterGroups:DBParameterGroups[].[DBParameterGroupName,ParameterApplyStatus],SecurityGroups:VpcSecurityGroups[].VpcSecurityGroupId}' --output json
+{
+    "Name": "tier2-rds-postgres-baseline-db",
+    "State": "available",
+    "Engine": "postgres",
+    "Version": "16.16",
+    "Class": "db.t3.micro",
+    "StorageType": "gp3",
+    "StorageGiB": 20,
+    "Encrypted": true,
+    "Public": false,
+    "MultiAZ": false,
+    "Zone": "us-east-1b",
+    "Database": "appdb",
+    "User": "dbadmin",
+    "Port": 5432,
+    "BackupDays": 1,
+    "DeletionProtection": false,
+    "MinorUpgrades": true,
+    "ServerCertificate": "rds-ca-rsa2048-g1",
+    "ParameterGroups": [
+        [
+            "tier2-rds-postgres-baseline-pg",
+            "in-sync"
+        ]
+    ],
+    "SecurityGroups": [
+        "sg-09d00f66051d7eec8"
+    ]
+}
+the key of the storage, read by its ID, has the alias: alias/aws/rds
+result of I1: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws rds describe-db-subnet-groups --db-subnet-group-name tier2-rds-postgres-baseline-subnet-group --query 'DBSubnetGroups[0].{Name:DBSubnetGroupName,Vpc:VpcId,State:SubnetGroupStatus,Subnets:sort_by(Subnets,&SubnetAvailabilityZone.Name)[].[SubnetIdentifier,SubnetAvailabilityZone.Name]}' --output json
+{
+    "Name": "tier2-rds-postgres-baseline-subnet-group",
+    "Vpc": "vpc-0603ee06964e59be2",
+    "State": "Complete",
+    "Subnets": [
+        [
+            "subnet-056d61ab0ce6faeaf",
+            "us-east-1a"
+        ],
+        [
+            "subnet-041f0ee43a49b891b",
+            "us-east-1b"
+        ]
+    ]
+}
+result of I2: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws rds describe-db-parameters --db-parameter-group-name tier2-rds-postgres-baseline-pg --source user --query 'Parameters[].[ParameterName,ParameterValue]' --output json
+[
+    [
+        "rds.accepted_password_auth_method",
+        "scram"
+    ]
+]
+$ aws rds describe-db-parameters --db-parameter-group-name tier2-rds-postgres-baseline-pg --query "Parameters[?ParameterName=='rds.force_ssl'||ParameterName=='password_encryption'].{Name:ParameterName,Value:ParameterValue,Source:Source}" --output json
+[
+    {
+        "Name": "password_encryption",
+        "Value": null,
+        "Source": "system"
+    },
+    {
+        "Name": "rds.force_ssl",
+        "Value": "1",
+        "Source": "system"
+    }
+]
+a value null means that AWS names no value for it: the default of PostgreSQL holds
+result of I3: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws ec2 describe-security-groups --group-ids sg-09d00f66051d7eec8 --query 'SecurityGroups[].{Group:GroupId,Name:GroupName,Vpc:VpcId,Inbound:IpPermissions[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId},Outbound:IpPermissionsEgress[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId}}' --output json
+[
+    {
+        "Group": "sg-09d00f66051d7eec8",
+        "Name": "tier2-rds-postgres-baseline-rds-sg",
+        "Vpc": "vpc-0603ee06964e59be2",
+        "Inbound": [
+            {
+                "Protocol": "tcp",
+                "From": 5432,
+                "To": 5432,
+                "Ranges": [],
+                "Ipv6Ranges": [],
+                "PrefixLists": [],
+                "Groups": [
+                    "sg-096585e4a9af93130"
+                ]
+            }
+        ],
+        "Outbound": []
+    }
+]
+$ aws ec2 describe-security-groups --group-ids sg-096585e4a9af93130 --query 'SecurityGroups[].{Group:GroupId,Name:GroupName,Vpc:VpcId,Inbound:IpPermissions[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId},Outbound:IpPermissionsEgress[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId}}' --output json
+[
+    {
+        "Group": "sg-096585e4a9af93130",
+        "Name": "tier2-rds-postgres-baseline-client-sg",
+        "Vpc": "vpc-0603ee06964e59be2",
+        "Inbound": [],
+        "Outbound": [
+            {
+                "Protocol": "tcp",
+                "From": 5432,
+                "To": 5432,
+                "Ranges": [
+                    "10.0.0.0/16"
+                ],
+                "Ipv6Ranges": [],
+                "PrefixLists": [],
+                "Groups": []
+            }
+        ]
+    }
+]
+$ aws ec2 describe-security-groups --group-ids sg-0a1d8fddad24d6ee5 --query 'SecurityGroups[].{Group:GroupId,Name:GroupName,Vpc:VpcId,Inbound:IpPermissions[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId},Outbound:IpPermissionsEgress[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId}}' --output json
+[
+    {
+        "Group": "sg-0a1d8fddad24d6ee5",
+        "Name": "tier2-rds-postgres-baseline-endpoint-sg",
+        "Vpc": "vpc-0603ee06964e59be2",
+        "Inbound": [
+            {
+                "Protocol": "tcp",
+                "From": 443,
+                "To": 443,
+                "Ranges": [],
+                "Ipv6Ranges": [],
+                "PrefixLists": [],
+                "Groups": [
+                    "sg-08b05793f7571fc19"
+                ]
+            }
+        ],
+        "Outbound": []
+    }
+]
+$ aws ec2 describe-security-groups --group-ids sg-08b05793f7571fc19 --query 'SecurityGroups[].{Group:GroupId,Name:GroupName,Vpc:VpcId,Inbound:IpPermissions[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId},Outbound:IpPermissionsEgress[].{Protocol:IpProtocol,From:FromPort,To:ToPort,Ranges:IpRanges[].CidrIp,Ipv6Ranges:Ipv6Ranges[].CidrIpv6,PrefixLists:PrefixListIds[].PrefixListId,Groups:UserIdGroupPairs[].GroupId}}' --output json
+[
+    {
+        "Group": "sg-08b05793f7571fc19",
+        "Name": "tier2-rds-postgres-baseline-fixture-sg",
+        "Vpc": "vpc-0603ee06964e59be2",
+        "Inbound": [],
+        "Outbound": [
+            {
+                "Protocol": "tcp",
+                "From": 443,
+                "To": 443,
+                "Ranges": [
+                    "10.0.0.0/16"
+                ],
+                "Ipv6Ranges": [],
+                "PrefixLists": [],
+                "Groups": []
+            }
+        ]
+    }
+]
+read in this order: the database, its clients, the endpoint, the test fixture. That a machine outside the client group is refused is read from these rules; no second instance tried it
+result of I4: PASS
+-- END BLOCK --
+-- BLOCK I5 --
+$ aws ec2 describe-internet-gateways --filters Name=attachment.vpc-id,Values=vpc-0603ee06964e59be2 --query 'InternetGateways[].InternetGatewayId' --output json
+[]
+$ aws ec2 describe-route-tables --filters Name=vpc-id,Values=vpc-0603ee06964e59be2 --query 'RouteTables[].{Table:RouteTableId,Main:Associations[].Main,Routes:Routes[].[DestinationCidrBlock,GatewayId]}' --output json
+[
+    {
+        "Table": "rtb-080a7a8733738dc65",
+        "Main": [
+            true
+        ],
+        "Routes": [
+            [
+                "10.0.0.0/16",
+                "local"
+            ]
+        ]
+    }
+]
+$ aws ec2 describe-vpcs --vpc-ids vpc-0603ee06964e59be2 --query 'Vpcs[].{Vpc:VpcId,Range:CidrBlock,Default:IsDefault}' --output json
+[
+    {
+        "Vpc": "vpc-0603ee06964e59be2",
+        "Range": "10.0.0.0/16",
+        "Default": false
+    }
+]
+result of I5: PASS
+-- END BLOCK --
+-- BLOCK I6 --
+each line names a field and says empty or not empty; no value was printed or compared
+$ terraform show -json rds-postgres-baseline-deployment-01.tfplan
+  the saved plan, resources of the type random_password: 0
+  the saved plan, resources of the type aws_db_instance: 1
+  the saved plan, field manage_master_user_password: true
+  the saved plan, field password: empty
+  the saved plan, field password_wo: empty
+  the saved plan, other text fields whose name holds password, secret_string or secret_binary and that are not empty: none
+read of the state file terraform.tfstate
+  the state, resources of the type random_password: 0
+  the state, resources of the type aws_db_instance: 1
+  the state, field manage_master_user_password: true
+  the state, field password: empty
+  the state, field password_wo: empty
+  the state, other text fields whose name holds password, secret_string or secret_binary and that are not empty: none
+$ terraform show -json rds-postgres-baseline-deployment-01-refresh.tfplan
+  this second plan, of check I9, read every resource again
+  the refreshed state, resources of the type random_password: 0
+  the refreshed state, resources of the type aws_db_instance: 1
+  the refreshed state, field manage_master_user_password: true
+  the refreshed state, field password: empty
+  the refreshed state, field password_wo: empty
+  the refreshed state, other text fields whose name holds password, secret_string or secret_binary and that are not empty: none
+$ aws rds describe-db-instances --db-instance-identifier tier2-rds-postgres-baseline-db --query 'DBInstances[0].MasterUserSecret.SecretStatus' --output json
+"active"
+$ aws secretsmanager describe-secret --secret-id 'arn:aws:secretsmanager:us-east-1:<AWS_ACCOUNT_ID>:secret:rds!db-799e2e6c-9939-453c-a772-b2a8dcc59049-vdqVBA' --query '{Owner:OwningService,Rotation:RotationEnabled,EveryDays:RotationRules.AutomaticallyAfterDays,ScheduledForDeletion:DeletedDate}' --output json
+{
+    "Owner": "rds",
+    "Rotation": true,
+    "EveryDays": 7,
+    "ScheduledForDeletion": null
+}
+result of I6: PASS
+-- END BLOCK --
+-- BLOCK I7 --
+$ aws rds list-tags-for-resource --resource-name arn:aws:rds:us-east-1:<AWS_ACCOUNT_ID>:db:tier2-rds-postgres-baseline-db --query 'sort_by(TagList,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-db"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws rds list-tags-for-resource --resource-name arn:aws:rds:us-east-1:<AWS_ACCOUNT_ID>:subgrp:tier2-rds-postgres-baseline-subnet-group --query 'sort_by(TagList,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-subnet-group"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws rds list-tags-for-resource --resource-name arn:aws:rds:us-east-1:<AWS_ACCOUNT_ID>:pg:tier2-rds-postgres-baseline-pg --query 'sort_by(TagList,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-pg"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=vpc-0603ee06964e59be2 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-vpc"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=subnet-056d61ab0ce6faeaf --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-private-a"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=subnet-041f0ee43a49b891b --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-private-b"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=sg-09d00f66051d7eec8 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-rds-sg"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=sg-096585e4a9af93130 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-client-sg"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=sg-08b05793f7571fc19 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-fixture-sg"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=sg-0a1d8fddad24d6ee5 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-endpoint-sg"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=vpce-078ceb12e4c50f1fa --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-secretsmanager-endpoint"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=i-02f79aa8c474c12ab --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-fixture"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws ec2 describe-tags --filters Name=resource-id,Values=vol-0bfeaefea34933c13 --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws iam list-role-tags --role-name tier2-rds-postgres-baseline-fixture-role --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-fixture-role"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws iam list-instance-profile-tags --instance-profile-name tier2-rds-postgres-baseline-fixture-profile --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-rds-postgres-baseline-fixture-profile"
+    ],
+    [
+        "Project",
+        "tier2-rds-postgres-baseline"
+    ],
+    [
+        "Role",
+        "test-fixture"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+read in this order: the database, the subnet group, the parameter group, the VPC, the two subnets, the groups of the database, its clients, the fixture and the endpoint, the endpoint, the instance, its root volume, the role and the instance profile. The root volume has no Name tag, and the policy inside the role takes no tags
+the secret is not in this list: RDS makes it, it is no resource of the code, and it does not carry the tags of the project
+result of I7: PASS
+-- END BLOCK --
+-- BLOCK I8 --
+$ aws ec2 describe-instances --instance-ids i-02f79aa8c474c12ab --query 'Reservations[].Instances[].{Instance:InstanceId,State:State.Name,Type:InstanceType,Image:ImageId,Zone:Placement.AvailabilityZone,Subnet:SubnetId,HasPublicAddress:PublicIpAddress!=`null`,KeyPair:KeyName,MetadataToken:MetadataOptions.HttpTokens,Groups:sort(SecurityGroups[].GroupName)}' --output json
+[
+    {
+        "Instance": "i-02f79aa8c474c12ab",
+        "State": "running",
+        "Type": "t3.micro",
+        "Image": "ami-03bb220679d2049ac",
+        "Zone": "us-east-1a",
+        "Subnet": "subnet-056d61ab0ce6faeaf",
+        "HasPublicAddress": false,
+        "KeyPair": null,
+        "MetadataToken": "required",
+        "Groups": [
+            "tier2-rds-postgres-baseline-client-sg",
+            "tier2-rds-postgres-baseline-fixture-sg"
+        ]
+    }
+]
+$ aws ec2 describe-volumes --filters Name=attachment.instance-id,Values=i-02f79aa8c474c12ab --query 'Volumes[].{Volume:VolumeId,Instance:Attachments[0].InstanceId,Type:VolumeType,Encrypted:Encrypted,SizeGiB:Size,DeletedWithInstance:Attachments[0].DeleteOnTermination}' --output json
+[
+    {
+        "Volume": "vol-0bfeaefea34933c13",
+        "Instance": "i-02f79aa8c474c12ab",
+        "Type": "gp3",
+        "Encrypted": true,
+        "SizeGiB": 8,
+        "DeletedWithInstance": true
+    }
+]
+$ aws ec2 describe-vpc-endpoints --vpc-endpoint-ids vpce-078ceb12e4c50f1fa --query 'VpcEndpoints[].{Endpoint:VpcEndpointId,Service:ServiceName,Kind:VpcEndpointType,State:State,Vpc:VpcId,Subnets:SubnetIds,Groups:Groups[].GroupId,PrivateName:PrivateDnsEnabled}' --output json
+[
+    {
+        "Endpoint": "vpce-078ceb12e4c50f1fa",
+        "Service": "com.amazonaws.us-east-1.secretsmanager",
+        "Kind": "Interface",
+        "State": "available",
+        "Vpc": "vpc-0603ee06964e59be2",
+        "Subnets": [
+            "subnet-056d61ab0ce6faeaf"
+        ],
+        "Groups": [
+            "sg-0a1d8fddad24d6ee5"
+        ],
+        "PrivateName": true
+    }
+]
+the policy of the endpoint allows secretsmanager:GetSecretValue on the secret of this database and nothing else: yes
+$ aws iam get-role --role-name tier2-rds-postgres-baseline-fixture-role --query 'Role.{Role:RoleName,Trust:AssumeRolePolicyDocument.Statement}' --output json
+{
+    "Role": "tier2-rds-postgres-baseline-fixture-role",
+    "Trust": [
+        {
+            "Effect": "Allow",
+            "Principal": {
+                "Service": "ec2.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+        }
+    ]
+}
+$ aws iam list-attached-role-policies --role-name tier2-rds-postgres-baseline-fixture-role --query 'AttachedPolicies[].PolicyName' --output json
+[]
+$ aws iam list-role-policies --role-name tier2-rds-postgres-baseline-fixture-role --query PolicyNames --output json
+[
+    "tier2-rds-postgres-baseline-fixture-secret-read"
+]
+$ aws iam get-role-policy --role-name tier2-rds-postgres-baseline-fixture-role --policy-name tier2-rds-postgres-baseline-fixture-secret-read --query PolicyDocument.Statement --output json
+[
+    {
+        "Action": "secretsmanager:GetSecretValue",
+        "Effect": "Allow",
+        "Resource": "arn:aws:secretsmanager:us-east-1:<AWS_ACCOUNT_ID>:secret:rds!db-799e2e6c-9939-453c-a772-b2a8dcc59049-vdqVBA"
+    }
+]
+the resource in the policy of the role is the ARN of the secret of this database: yes
+result of I8: PASS
+-- END BLOCK --
+-- BLOCK I9 --
+$ terraform plan -input=false -no-color -var enable_test_fixture=true -out=rds-postgres-baseline-deployment-01-refresh.tfplan
+  ended with exit code 0; No changes. Your infrastructure matches the configuration.
+  resources it would change: none
+  it is saved only to be read, and it is never applied
+result of I9: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+$ aws ec2 get-console-output --instance-id i-02f79aa8c474c12ab --latest --query Output --output text
+DB-FIXTURE address=inside port=open plain=28000 tls=TLSv1.3 certificate=verified secret=read tries=4 login=ok major=16 user=expected encrypted=yes row=read-back wrong=28P01 broken=none
+of the console output only this line is kept
+the console output was read 1 time(s) until it held the line
+steps of the program that ended with an error: none
+address=inside: every address the name of the database resolves to, asked from the instance, against 10.0.0.0/16
+port=open: a TCP connection to port 5432
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+the same line; the program asked for a session without encryption
+plain=28000: the code of the server's answer. 28000 is the PostgreSQL code invalid_authorization_specification
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+the same line; the program trusts only the certificate file of the project, certs/rds-ca-rsa2048-g1-us-east-1.crt, and compares the name in the certificate with the name it asked for
+tls=TLSv1.3 certificate=verified
+result of B3: PASS
+-- END BLOCK --
+-- BLOCK B4 --
+the same line; the program read the secret through the endpoint, at try 4, and logged in with SCRAM-SHA-256 over the verified connection. It never prints the password
+secret=read login=ok
+major=16: the major version, from server_version_num
+user=expected: current_user against dbadmin
+encrypted=yes: the column ssl of pg_stat_ssl for this session
+row=read-back: one row written to a temporary table and read again
+result of B4: PASS
+-- END BLOCK --
+-- BLOCK B5 --
+the same line; asked only after the login of B4 had worked, with a fixed text that is not the password
+wrong=28P01: the code of the server's answer. 28P01 is the PostgreSQL code invalid_password
+result of B5: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+the destroy script ran the command of this block after one typed yes given to the script
+$ terraform destroy -input=false -no-color -auto-approve -var enable_test_fixture=true
+Destroy complete! Resources: 15 destroyed.
+resource addresses in the state directly before the destroy, 15, from terraform state list; the data source is left out:
+  aws_db_instance.main
+  aws_db_parameter_group.main
+  aws_db_subnet_group.main
+  aws_iam_instance_profile.fixture[0]
+  aws_iam_role.fixture[0]
+  aws_iam_role_policy.fixture[0]
+  aws_instance.fixture[0]
+  aws_security_group.client
+  aws_security_group.endpoint[0]
+  aws_security_group.fixture[0]
+  aws_security_group.rds
+  aws_subnet.private_a
+  aws_subnet.private_b
+  aws_vpc.main
+  aws_vpc_endpoint.secretsmanager[0]
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource, and nothing of this project's names or with its tag was found in the account
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check of the account after the destroy; AWS still lists a terminated instance for a while
+the database tier2-rds-postgres-baseline-db: absent
+a snapshot of it, final, manual or automated: absent
+a kept automated backup of it: absent
+the subnet group tier2-rds-postgres-baseline-subnet-group: absent
+the parameter group tier2-rds-postgres-baseline-pg: absent
+the secret rds!db-799e2e6c-9939-453c-a772-b2a8dcc59049-vdqVBA, those scheduled for deletion among them: absent
+any secret whose name begins with rds!db, those scheduled for deletion among them: absent
+a log group under /aws/rds: absent
+the VPC tier2-rds-postgres-baseline-vpc: absent
+a subnet with the project's tag: absent
+a security group whose name begins with tier2-rds-postgres-baseline: absent
+a VPC endpoint in the Region: absent
+the role tier2-rds-postgres-baseline-fixture-role: absent
+the instance profile tier2-rds-postgres-baseline-fixture-profile: absent
+the instance i-02f79aa8c474c12ab: terminated
+its root volume vol-0bfeaefea34933c13: absent
+an instance that is not terminated, with the tag Project = tier2-rds-postgres-baseline: absent
+a volume with the tag Project = tier2-rds-postgres-baseline: absent
+any resource of us-east-1 with the tag Project = tier2-rds-postgres-baseline; the tag service still lists 3, each read as gone by its own call: absent
+an instance or a network interface in the default VPC, which stays, vpc-051cf3bacc1eff110: absent
+the local state lists no resource: yes
+the backup state file the destroy left holds no password, by field name and empty or not: yes
+stays, as before the deployment: the default VPC, the role AWSServiceRoleForRDS, the parameter group default.postgres16 and the managed keys of AWS
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent or terminated at the first read and were read again: none
+result of the cleanup: PASS, nothing of this deployment is left running
+-- END BLOCK --
