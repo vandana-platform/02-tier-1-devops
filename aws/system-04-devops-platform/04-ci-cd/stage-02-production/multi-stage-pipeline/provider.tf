@@ -4,9 +4,8 @@ provider "aws" {
   default_tags {
     tags = {
       Project   = var.project_name
-      ManagedBy = "Terraform"
-      Tier      = "tier-2"
-      Stage     = "stage-02-production"
+      Tier      = "tier2"
+      ManagedBy = "terraform"
     }
   }
 }

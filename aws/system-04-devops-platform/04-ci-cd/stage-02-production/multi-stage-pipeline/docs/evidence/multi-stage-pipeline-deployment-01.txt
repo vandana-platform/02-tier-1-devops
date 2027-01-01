@@ -1,0 +1,830 @@
+Evidence file multi-stage-pipeline-deployment-01.txt
+Project T2-AWS-14 multi-stage-pipeline. Every line below was produced by deployment-01 of this project.
+Masked: the AWS account ID as <AWS_ACCOUNT_ID>, also inside each ARN, and the name of the user of the command line as <REDACTED_USER>.
+Not masked: the name of the bucket with its random end, the version IDs of the objects, and the IDs of the runs and the builds.
+The sources are source-1.zip, source-2.zip and source-3.zip. The first is made from source-sample/app.txt; the other two differ from it in the first line of app.txt.
+Progress lines of the commands were left out, and so were the logs of the builds. No warning, error or failed check was left out.
+Each line that begins with a dollar sign is the command the script ran, with all its options. The scripts ran aws with the profile plat.
+
+== SECTION 1: deployment result and outputs ==
+-- BLOCK VERSIONS --
+$ terraform version
+Terraform v1.14.6
+on linux_amd64
++ provider registry.terraform.io/hashicorp/aws v5.100.0
++ provider registry.terraform.io/hashicorp/random v3.8.1
+-- END BLOCK --
+-- BLOCK APPLY --
+$ terraform apply -input=false -no-color multi-stage-pipeline-deployment-01.tfplan
+Apply complete! Resources: 21 added, 0 changed, 0 destroyed.
+resource addresses in the state directly after the apply, 21, from terraform state list; the data sources are left out:
+  aws_cloudwatch_event_rule.source_uploaded
+  aws_cloudwatch_event_target.pipeline
+  aws_cloudwatch_log_group.build
+  aws_cloudwatch_log_group.test
+  aws_codebuild_project.build
+  aws_codebuild_project.test
+  aws_codepipeline.main
+  aws_iam_role.codebuild
+  aws_iam_role.events
+  aws_iam_role.pipeline
+  aws_iam_role_policy.codebuild
+  aws_iam_role_policy.events
+  aws_iam_role_policy.pipeline
+  aws_s3_bucket.artifacts
+  aws_s3_bucket_lifecycle_configuration.artifacts
+  aws_s3_bucket_notification.artifacts
+  aws_s3_bucket_policy.artifacts
+  aws_s3_bucket_public_access_block.artifacts
+  aws_s3_bucket_server_side_encryption_configuration.artifacts
+  aws_s3_bucket_versioning.artifacts
+  random_id.bucket_suffix
+-- END BLOCK --
+-- BLOCK OUTPUTS --
+$ terraform output -no-color
+artifact_bucket_arn = "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4"
+artifact_bucket_name = "tier2-multi-stage-pipeline-5fb9d6b4"
+build_project_name = "tier2-multi-stage-pipeline-build"
+pipeline_name = "tier2-multi-stage-pipeline-pipeline"
+source_object_key = "source/source.zip"
+test_project_name = "tier2-multi-stage-pipeline-test"
+-- END BLOCK --
+
+== SECTION 2: inspection of the main resources ==
+-- BLOCK I1 --
+$ aws codepipeline get-pipeline --name tier2-multi-stage-pipeline-pipeline --query 'pipeline.{Name:name,Type:pipelineType,Bucket:artifactStore.location,Stages:stages[].{Stage:name,Provider:actions[0].actionTypeId.provider,Actions:length(actions),Project:actions[0].configuration.ProjectName,SourceKey:actions[0].configuration.S3ObjectKey,Polling:actions[0].configuration.PollForSourceChanges}}' --output json
+{
+    "Name": "tier2-multi-stage-pipeline-pipeline",
+    "Type": "V1",
+    "Bucket": "tier2-multi-stage-pipeline-5fb9d6b4",
+    "Stages": [
+        {
+            "Stage": "Source",
+            "Provider": "S3",
+            "Actions": 1,
+            "Project": null,
+            "SourceKey": "source/source.zip",
+            "Polling": "false"
+        },
+        {
+            "Stage": "Build",
+            "Provider": "CodeBuild",
+            "Actions": 1,
+            "Project": "tier2-multi-stage-pipeline-build",
+            "SourceKey": null,
+            "Polling": null
+        },
+        {
+            "Stage": "Test",
+            "Provider": "CodeBuild",
+            "Actions": 1,
+            "Project": "tier2-multi-stage-pipeline-test",
+            "SourceKey": null,
+            "Polling": null
+        }
+    ]
+}
+result of I1: PASS
+-- END BLOCK --
+-- BLOCK I2 --
+$ aws codebuild batch-get-projects --names tier2-multi-stage-pipeline-build tier2-multi-stage-pipeline-test --query 'sort_by(projects,&name)[].{Name:name,Image:environment.image,Compute:environment.computeType,Kind:environment.type,Privileged:environment.privilegedMode,Variables:length(environment.environmentVariables),LogGroup:logsConfig.cloudWatchLogs.groupName,Role:serviceRole}' --output json
+[
+    {
+        "Name": "tier2-multi-stage-pipeline-build",
+        "Image": "aws/codebuild/amazonlinux-x86_64-standard:6.0",
+        "Compute": "BUILD_GENERAL1_SMALL",
+        "Kind": "LINUX_CONTAINER",
+        "Privileged": false,
+        "Variables": 0,
+        "LogGroup": "/aws/codebuild/tier2-multi-stage-pipeline-build",
+        "Role": "arn:aws:iam::<AWS_ACCOUNT_ID>:role/tier2-multi-stage-pipeline-codebuild-role"
+    },
+    {
+        "Name": "tier2-multi-stage-pipeline-test",
+        "Image": "aws/codebuild/amazonlinux-x86_64-standard:6.0",
+        "Compute": "BUILD_GENERAL1_SMALL",
+        "Kind": "LINUX_CONTAINER",
+        "Privileged": false,
+        "Variables": 0,
+        "LogGroup": "/aws/codebuild/tier2-multi-stage-pipeline-test",
+        "Role": "arn:aws:iam::<AWS_ACCOUNT_ID>:role/tier2-multi-stage-pipeline-codebuild-role"
+    }
+]
+result of I2: PASS
+-- END BLOCK --
+-- BLOCK I3 --
+$ aws s3api get-bucket-versioning --bucket tier2-multi-stage-pipeline-5fb9d6b4 --query Status --output json
+"Enabled"
+$ aws s3api get-bucket-encryption --bucket tier2-multi-stage-pipeline-5fb9d6b4 --query 'ServerSideEncryptionConfiguration.Rules[].ApplyServerSideEncryptionByDefault.SSEAlgorithm' --output json
+[
+    "AES256"
+]
+$ aws s3api get-public-access-block --bucket tier2-multi-stage-pipeline-5fb9d6b4 --query PublicAccessBlockConfiguration --output json
+{
+    "BlockPublicAcls": true,
+    "IgnorePublicAcls": true,
+    "BlockPublicPolicy": true,
+    "RestrictPublicBuckets": true
+}
+$ aws s3api get-bucket-lifecycle-configuration --bucket tier2-multi-stage-pipeline-5fb9d6b4 --query 'Rules[].{Rule:ID,Status:Status,NoncurrentDays:NoncurrentVersionExpiration.NoncurrentDays,CurrentExpires:Expiration.Days}' --output json
+[
+    {
+        "Rule": "expire-old-versions",
+        "Status": "Enabled",
+        "NoncurrentDays": 30,
+        "CurrentExpires": null
+    }
+]
+$ aws s3api get-bucket-notification-configuration --bucket tier2-multi-stage-pipeline-5fb9d6b4 --output json
+{
+    "EventBridgeConfiguration": {}
+}
+$ aws s3api get-bucket-policy --bucket tier2-multi-stage-pipeline-5fb9d6b4 --query Policy --output json
+the one statement of it: {"Action": "s3:*", "Condition": {"Bool": {"aws:SecureTransport": "false"}}, "Effect": "Deny", "Principal": "*", "Resource": ["arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/*", "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4"]}
+$ aws s3api head-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key source/source.zip --query '{Encryption:ServerSideEncryption}' --output json
+{
+    "Encryption": "AES256"
+}
+the source object is encrypted with AES256, with no key of AWS KMS. Read as it is; the result of I3 does not rest on it
+$ aws s3api head-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key tier2-multi-stage-pi/build_outp/WTh9pVO --query '{Encryption:ServerSideEncryption}' --output json
+{
+    "Encryption": "aws:kms"
+}
+the artifact of the first run is encrypted with aws:kms, with the key alias/aws/s3. Read as it is; the result of I3 does not rest on it
+result of I3: PASS
+-- END BLOCK --
+-- BLOCK I4 --
+$ aws iam get-role --role-name tier2-multi-stage-pipeline-codebuild-role --query Role.AssumeRolePolicyDocument.Statement --output json
+[
+    {
+        "Effect": "Allow",
+        "Principal": {
+            "Service": "codebuild.amazonaws.com"
+        },
+        "Action": "sts:AssumeRole"
+    }
+]
+$ aws iam list-attached-role-policies --role-name tier2-multi-stage-pipeline-codebuild-role --query 'AttachedPolicies[].PolicyName' --output json
+[]
+$ aws iam list-role-policies --role-name tier2-multi-stage-pipeline-codebuild-role --query PolicyNames --output json
+[
+    "tier2-multi-stage-pipeline-codebuild-policy"
+]
+$ aws iam get-role-policy --role-name tier2-multi-stage-pipeline-codebuild-role --policy-name tier2-multi-stage-pipeline-codebuild-policy --query PolicyDocument.Statement --output json
+[
+    {
+        "Action": [
+            "logs:PutLogEvents",
+            "logs:CreateLogStream"
+        ],
+        "Effect": "Allow",
+        "Resource": [
+            "arn:aws:logs:us-east-1:<AWS_ACCOUNT_ID>:log-group:/aws/codebuild/tier2-multi-stage-pipeline-test:*",
+            "arn:aws:logs:us-east-1:<AWS_ACCOUNT_ID>:log-group:/aws/codebuild/tier2-multi-stage-pipeline-build:*"
+        ]
+    },
+    {
+        "Action": [
+            "s3:PutObject",
+            "s3:ListBucket",
+            "s3:GetObjectVersion",
+            "s3:GetObject"
+        ],
+        "Effect": "Allow",
+        "Resource": [
+            "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/*",
+            "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4"
+        ]
+    }
+]
+$ aws iam get-role --role-name tier2-multi-stage-pipeline-pipeline-role --query Role.AssumeRolePolicyDocument.Statement --output json
+[
+    {
+        "Effect": "Allow",
+        "Principal": {
+            "Service": "codepipeline.amazonaws.com"
+        },
+        "Action": "sts:AssumeRole"
+    }
+]
+$ aws iam list-attached-role-policies --role-name tier2-multi-stage-pipeline-pipeline-role --query 'AttachedPolicies[].PolicyName' --output json
+[]
+$ aws iam list-role-policies --role-name tier2-multi-stage-pipeline-pipeline-role --query PolicyNames --output json
+[
+    "tier2-multi-stage-pipeline-pipeline-policy"
+]
+$ aws iam get-role-policy --role-name tier2-multi-stage-pipeline-pipeline-role --policy-name tier2-multi-stage-pipeline-pipeline-policy --query PolicyDocument.Statement --output json
+[
+    {
+        "Action": [
+            "s3:PutObject",
+            "s3:ListBucket",
+            "s3:GetObjectVersionTagging",
+            "s3:GetObjectVersion",
+            "s3:GetObjectTagging",
+            "s3:GetObject",
+            "s3:GetBucketVersioning",
+            "s3:GetBucketLocation",
+            "s3:GetBucketAcl"
+        ],
+        "Effect": "Allow",
+        "Resource": [
+            "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/*",
+            "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4"
+        ]
+    },
+    {
+        "Action": [
+            "codebuild:StartBuild",
+            "codebuild:BatchGetBuilds"
+        ],
+        "Effect": "Allow",
+        "Resource": [
+            "arn:aws:codebuild:us-east-1:<AWS_ACCOUNT_ID>:project/tier2-multi-stage-pipeline-test",
+            "arn:aws:codebuild:us-east-1:<AWS_ACCOUNT_ID>:project/tier2-multi-stage-pipeline-build"
+        ]
+    }
+]
+$ aws iam get-role --role-name tier2-multi-stage-pipeline-events-role --query Role.AssumeRolePolicyDocument.Statement --output json
+[
+    {
+        "Effect": "Allow",
+        "Principal": {
+            "Service": "events.amazonaws.com"
+        },
+        "Action": "sts:AssumeRole"
+    }
+]
+$ aws iam list-attached-role-policies --role-name tier2-multi-stage-pipeline-events-role --query 'AttachedPolicies[].PolicyName' --output json
+[]
+$ aws iam list-role-policies --role-name tier2-multi-stage-pipeline-events-role --query PolicyNames --output json
+[
+    "tier2-multi-stage-pipeline-events-policy"
+]
+$ aws iam get-role-policy --role-name tier2-multi-stage-pipeline-events-role --policy-name tier2-multi-stage-pipeline-events-policy --query PolicyDocument.Statement --output json
+[
+    {
+        "Action": "codepipeline:StartPipelineExecution",
+        "Effect": "Allow",
+        "Resource": "arn:aws:codepipeline:us-east-1:<AWS_ACCOUNT_ID>:tier2-multi-stage-pipeline-pipeline"
+    }
+]
+result of I4: PASS
+-- END BLOCK --
+-- BLOCK I5 --
+$ aws events describe-rule --name tier2-multi-stage-pipeline-source-uploaded --query '{Name:Name,State:State}' --output json
+{
+    "Name": "tier2-multi-stage-pipeline-source-uploaded",
+    "State": "ENABLED"
+}
+$ aws events describe-rule --name tier2-multi-stage-pipeline-source-uploaded --query EventPattern --output text
+{"detail":{"bucket":{"name":["tier2-multi-stage-pipeline-5fb9d6b4"]},"object":{"key":["source/source.zip"]}},"detail-type":["Object Created"],"source":["aws.s3"]}
+$ aws events list-targets-by-rule --rule tier2-multi-stage-pipeline-source-uploaded --query 'Targets[].{Id:Id,Arn:Arn,RoleArn:RoleArn}' --output json
+[
+    {
+        "Id": "pipeline",
+        "Arn": "arn:aws:codepipeline:us-east-1:<AWS_ACCOUNT_ID>:tier2-multi-stage-pipeline-pipeline",
+        "RoleArn": "arn:aws:iam::<AWS_ACCOUNT_ID>:role/tier2-multi-stage-pipeline-events-role"
+    }
+]
+result of I5: PASS
+-- END BLOCK --
+-- BLOCK I6 --
+$ aws logs describe-log-groups --log-group-name-prefix /aws/codebuild/tier2-multi-stage-pipeline --query 'logGroups[].{Group:logGroupName,Days:retentionInDays}' --output json
+[
+    {
+        "Group": "/aws/codebuild/tier2-multi-stage-pipeline-build",
+        "Days": 7
+    },
+    {
+        "Group": "/aws/codebuild/tier2-multi-stage-pipeline-test",
+        "Days": 7
+    }
+]
+result of I6: PASS
+-- END BLOCK --
+-- BLOCK I7 --
+$ aws s3api get-bucket-tagging --bucket tier2-multi-stage-pipeline-5fb9d6b4 --query 'sort_by(TagSet,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-artifacts"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws codepipeline list-tags-for-resource --resource-arn arn:aws:codepipeline:us-east-1:<AWS_ACCOUNT_ID>:tier2-multi-stage-pipeline-pipeline --query 'sort_by(tags,&key)[].[key,value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-pipeline"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws events list-tags-for-resource --resource-arn arn:aws:events:us-east-1:<AWS_ACCOUNT_ID>:rule/tier2-multi-stage-pipeline-source-uploaded --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-source-uploaded"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws codebuild batch-get-projects --names tier2-multi-stage-pipeline-build --query 'sort_by(projects[0].tags,&key)[].[key,value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-build"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws codebuild batch-get-projects --names tier2-multi-stage-pipeline-test --query 'sort_by(projects[0].tags,&key)[].[key,value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-test"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws iam list-role-tags --role-name tier2-multi-stage-pipeline-codebuild-role --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-codebuild-role"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws iam list-role-tags --role-name tier2-multi-stage-pipeline-pipeline-role --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-pipeline-role"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws iam list-role-tags --role-name tier2-multi-stage-pipeline-events-role --query 'sort_by(Tags,&Key)[].[Key,Value]' --output json
+[
+    [
+        "ManagedBy",
+        "terraform"
+    ],
+    [
+        "Name",
+        "tier2-multi-stage-pipeline-events-role"
+    ],
+    [
+        "Project",
+        "tier2-multi-stage-pipeline"
+    ],
+    [
+        "Tier",
+        "tier2"
+    ]
+]
+$ aws logs list-tags-for-resource --resource-arn arn:aws:logs:us-east-1:<AWS_ACCOUNT_ID>:log-group:/aws/codebuild/tier2-multi-stage-pipeline-build --query tags --output json
+{
+    "Project": "tier2-multi-stage-pipeline",
+    "ManagedBy": "terraform",
+    "Tier": "tier2",
+    "Name": "tier2-multi-stage-pipeline-build-logs"
+}
+$ aws logs list-tags-for-resource --resource-arn arn:aws:logs:us-east-1:<AWS_ACCOUNT_ID>:log-group:/aws/codebuild/tier2-multi-stage-pipeline-test --query tags --output json
+{
+    "Project": "tier2-multi-stage-pipeline",
+    "ManagedBy": "terraform",
+    "Tier": "tier2",
+    "Name": "tier2-multi-stage-pipeline-test-logs"
+}
+10 of the 21 resources take tags. The other 11 are settings of the bucket, policies inside the roles, the target of the rule, and the random suffix
+result of I7: PASS
+-- END BLOCK --
+-- BLOCK I8 --
+$ terraform plan -input=false -no-color -detailed-exitcode
+  ended with exit code 0; No changes. Your infrastructure matches the configuration.
+  read after 3 of 3 uploads; 0 is the exit code for no difference
+result of I8: PASS
+-- END BLOCK --
+
+== SECTION 3: behavior checks ==
+-- BLOCK B1 --
+$ aws codepipeline list-pipeline-executions --pipeline-name tier2-multi-stage-pipeline-pipeline --query 'pipelineExecutionSummaries[].{Run:pipelineExecutionId,Status:status,Trigger:trigger.triggerType}' --output json
+[
+    {
+        "Run": "8c931a51-610c-4e27-81f7-46903a883665",
+        "Status": "Failed",
+        "Trigger": "CreatePipeline"
+    }
+]
+$ aws codepipeline list-action-executions --pipeline-name tier2-multi-stage-pipeline-pipeline --filter pipelineExecutionId=8c931a51-610c-4e27-81f7-46903a883665 --query 'sort_by(actionExecutionDetails,&startTime)[].{Stage:stageName,Status:status,Result:output.executionResult.externalExecutionId,Error:output.executionResult.errorDetails.code,Artifact:output.outputArtifacts[0].s3location.key}' --output json
+[
+    {
+        "Stage": "Source",
+        "Status": "Failed",
+        "Result": null,
+        "Error": "PermissionError",
+        "Artifact": null
+    }
+]
+$ aws codebuild list-builds-for-project --project-name tier2-multi-stage-pipeline-build --query ids --output json
+[]
+$ aws codebuild list-builds-for-project --project-name tier2-multi-stage-pipeline-test --query ids --output json
+[]
+read before any source was uploaded, so the bucket held no source object
+result of B1: PASS
+-- END BLOCK --
+-- BLOCK B2 --
+source-1.zip holds app.txt alone, with the first line version=1.0.0
+$ aws s3api put-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key source/source.zip --body source-1.zip --query '{Version:VersionId}' --output json
+{
+    "Version": "5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4"
+}
+runs this upload started, counted until 60 seconds after the last one had ended: 1
+$ aws codepipeline get-pipeline-execution --pipeline-name tier2-multi-stage-pipeline-pipeline --pipeline-execution-id 03ff908b-36c5-4212-bab3-b314adb3f74b --query 'pipelineExecution.{Run:pipelineExecutionId,Status:status,Trigger:trigger.triggerType,Revision:artifactRevisions[0].revisionId}' --output json
+{
+    "Run": "03ff908b-36c5-4212-bab3-b314adb3f74b",
+    "Status": "Succeeded",
+    "Trigger": "CloudWatchEvent",
+    "Revision": "5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4"
+}
+from its start to its end the run took 1.1 minutes
+$ aws codepipeline list-action-executions --pipeline-name tier2-multi-stage-pipeline-pipeline --filter pipelineExecutionId=03ff908b-36c5-4212-bab3-b314adb3f74b --query 'sort_by(actionExecutionDetails,&startTime)[].{Stage:stageName,Status:status,Result:output.executionResult.externalExecutionId,Error:output.executionResult.errorDetails.code,Artifact:output.outputArtifacts[0].s3location.key}' --output json
+[
+    {
+        "Stage": "Source",
+        "Status": "Succeeded",
+        "Result": "5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4",
+        "Error": null,
+        "Artifact": "tier2-multi-stage-pi/source_out/LQtFfVy.zip"
+    },
+    {
+        "Stage": "Build",
+        "Status": "Succeeded",
+        "Result": "tier2-multi-stage-pipeline-build:7e08795a-755d-4e14-9493-0bdbdd825a7e",
+        "Error": null,
+        "Artifact": "tier2-multi-stage-pi/build_outp/WTh9pVO"
+    },
+    {
+        "Stage": "Test",
+        "Status": "Succeeded",
+        "Result": "tier2-multi-stage-pipeline-test:a08604ef-2611-4f9e-abb5-77d1a34da8fa",
+        "Error": null,
+        "Artifact": null
+    }
+]
+$ aws codebuild batch-get-builds --ids tier2-multi-stage-pipeline-build:7e08795a-755d-4e14-9493-0bdbdd825a7e tier2-multi-stage-pipeline-test:a08604ef-2611-4f9e-abb5-77d1a34da8fa --query "builds[].{Build:id,Number:buildNumber,Status:buildStatus,Seconds:sum(phases[?durationInSeconds].durationInSeconds),FailedPhases:phases[?phaseStatus=='FAILED'].[phaseType,contexts[0].statusCode]}" --output json
+[
+    {
+        "Build": "tier2-multi-stage-pipeline-build:7e08795a-755d-4e14-9493-0bdbdd825a7e",
+        "Number": 1,
+        "Status": "SUCCEEDED",
+        "Seconds": 4,
+        "FailedPhases": []
+    },
+    {
+        "Build": "tier2-multi-stage-pipeline-test:a08604ef-2611-4f9e-abb5-77d1a34da8fa",
+        "Number": 1,
+        "Status": "SUCCEEDED",
+        "Seconds": 5,
+        "FailedPhases": []
+    }
+]
+result of B2: PASS
+-- END BLOCK --
+-- BLOCK B3 --
+$ aws s3api get-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key tier2-multi-stage-pi/build_outp/WTh9pVO artifact-1.zip --query '{Size:ContentLength}' --output json
+{
+    "Size": 653
+}
+files in it: dist/app.txt, dist/app.txt.sha256, dist/version.txt
+dist/version.txt: app_version=1.0.0
+dist/version.txt: source_version=5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4
+app.txt in the artifact is the file of the source, by SHA-256: yes
+the source revision CodePipeline names for the run is the version ID S3 gave the uploaded object: yes
+result of B3: PASS
+-- END BLOCK --
+-- BLOCK B4 --
+source-2.zip holds app.txt alone, with the first line version=1.1.0
+$ aws s3api put-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key source/source.zip --body source-2.zip --query '{Version:VersionId}' --output json
+{
+    "Version": "V7bATpIuFOyQW_rVg5Klk4x7bV1prXdd"
+}
+runs this upload started, counted until 60 seconds after the last one had ended: 1
+$ aws codepipeline get-pipeline-execution --pipeline-name tier2-multi-stage-pipeline-pipeline --pipeline-execution-id c5751db1-e4b6-4fc7-bbaa-79389d698381 --query 'pipelineExecution.{Run:pipelineExecutionId,Status:status,Trigger:trigger.triggerType,Revision:artifactRevisions[0].revisionId}' --output json
+{
+    "Run": "c5751db1-e4b6-4fc7-bbaa-79389d698381",
+    "Status": "Succeeded",
+    "Trigger": "CloudWatchEvent",
+    "Revision": "V7bATpIuFOyQW_rVg5Klk4x7bV1prXdd"
+}
+from its start to its end the run took 1.1 minutes
+$ aws codepipeline list-action-executions --pipeline-name tier2-multi-stage-pipeline-pipeline --filter pipelineExecutionId=c5751db1-e4b6-4fc7-bbaa-79389d698381 --query 'sort_by(actionExecutionDetails,&startTime)[].{Stage:stageName,Status:status,Result:output.executionResult.externalExecutionId,Error:output.executionResult.errorDetails.code,Artifact:output.outputArtifacts[0].s3location.key}' --output json
+[
+    {
+        "Stage": "Source",
+        "Status": "Succeeded",
+        "Result": "V7bATpIuFOyQW_rVg5Klk4x7bV1prXdd",
+        "Error": null,
+        "Artifact": "tier2-multi-stage-pi/source_out/eN45YDf.zip"
+    },
+    {
+        "Stage": "Build",
+        "Status": "Succeeded",
+        "Result": "tier2-multi-stage-pipeline-build:daa59ce0-b13b-40d0-b9b5-c6647da8695b",
+        "Error": null,
+        "Artifact": "tier2-multi-stage-pi/build_outp/DiNCLSh"
+    },
+    {
+        "Stage": "Test",
+        "Status": "Succeeded",
+        "Result": "tier2-multi-stage-pipeline-test:5a0d19b4-d389-4ea9-8f48-1cae670509b5",
+        "Error": null,
+        "Artifact": null
+    }
+]
+$ aws codebuild batch-get-builds --ids tier2-multi-stage-pipeline-build:daa59ce0-b13b-40d0-b9b5-c6647da8695b tier2-multi-stage-pipeline-test:5a0d19b4-d389-4ea9-8f48-1cae670509b5 --query "builds[].{Build:id,Number:buildNumber,Status:buildStatus,Seconds:sum(phases[?durationInSeconds].durationInSeconds),FailedPhases:phases[?phaseStatus=='FAILED'].[phaseType,contexts[0].statusCode]}" --output json
+[
+    {
+        "Build": "tier2-multi-stage-pipeline-build:daa59ce0-b13b-40d0-b9b5-c6647da8695b",
+        "Number": 2,
+        "Status": "SUCCEEDED",
+        "Seconds": 6,
+        "FailedPhases": []
+    },
+    {
+        "Build": "tier2-multi-stage-pipeline-test:5a0d19b4-d389-4ea9-8f48-1cae670509b5",
+        "Number": 2,
+        "Status": "SUCCEEDED",
+        "Seconds": 4,
+        "FailedPhases": []
+    }
+]
+$ aws s3api get-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key tier2-multi-stage-pi/build_outp/DiNCLSh artifact-2.zip --query '{Size:ContentLength}' --output json
+{
+    "Size": 653
+}
+files in it: dist/app.txt, dist/app.txt.sha256, dist/version.txt
+dist/version.txt: app_version=1.1.0
+dist/version.txt: source_version=V7bATpIuFOyQW_rVg5Klk4x7bV1prXdd
+app.txt in the artifact is the file of the source, by SHA-256: yes
+$ aws s3api get-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key tier2-multi-stage-pi/build_outp/WTh9pVO artifact-1-again.zip --query '{Size:ContentLength}' --output json
+{
+    "Size": 653
+}
+files in it: dist/app.txt, dist/app.txt.sha256, dist/version.txt
+dist/version.txt: app_version=1.0.0
+dist/version.txt: source_version=5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4
+app.txt in the artifact is the file of the source, by SHA-256: yes
+$ aws s3api get-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key source/source.zip --version-id 5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4 source-1-again.zip --query '{Version:VersionId,Size:ContentLength}' --output json
+{
+    "Version": "5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4",
+    "Size": 160
+}
+the first source, read again by its version ID, is the file that was uploaded, by SHA-256: yes
+$ aws s3api list-object-versions --bucket tier2-multi-stage-pipeline-5fb9d6b4 --prefix source/source.zip --query 'Versions[].{Version:VersionId,Latest:IsLatest,Size:Size}' --output json
+[
+    {
+        "Version": "Ls0oqWhL7su8241Uv0ZW86q7t45kzV76",
+        "Latest": true,
+        "Size": 157
+    },
+    {
+        "Version": "V7bATpIuFOyQW_rVg5Klk4x7bV1prXdd",
+        "Latest": false,
+        "Size": 160
+    },
+    {
+        "Version": "5NPTQFnLwuhKZKwFWlgRyqGVzsiVcn.4",
+        "Latest": false,
+        "Size": 160
+    }
+]
+$ aws s3api list-object-versions --bucket tier2-multi-stage-pipeline-5fb9d6b4 --query 'Versions[?IsLatest==`false`].Key' --output json
+[
+    "source/source.zip",
+    "source/source.zip"
+]
+read after the last upload. Objects that have a noncurrent version: source/source.zip. The lifecycle rule removes noncurrent versions only, so an artifact that has no noncurrent version stays until the bucket is destroyed
+result of B4: PASS
+-- END BLOCK --
+-- BLOCK B5 --
+source-3.zip holds app.txt alone, with the first line version=one
+$ aws s3api put-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key source/source.zip --body source-3.zip --query '{Version:VersionId}' --output json
+{
+    "Version": "Ls0oqWhL7su8241Uv0ZW86q7t45kzV76"
+}
+runs this upload started, counted until 60 seconds after the last one had ended: 1
+$ aws codepipeline get-pipeline-execution --pipeline-name tier2-multi-stage-pipeline-pipeline --pipeline-execution-id e1986828-b3db-4954-bbb4-907d853b23fc --query 'pipelineExecution.{Run:pipelineExecutionId,Status:status,Trigger:trigger.triggerType,Revision:artifactRevisions[0].revisionId}' --output json
+{
+    "Run": "e1986828-b3db-4954-bbb4-907d853b23fc",
+    "Status": "Failed",
+    "Trigger": "CloudWatchEvent",
+    "Revision": "Ls0oqWhL7su8241Uv0ZW86q7t45kzV76"
+}
+from its start to its end the run took 1.1 minutes
+$ aws codepipeline list-action-executions --pipeline-name tier2-multi-stage-pipeline-pipeline --filter pipelineExecutionId=e1986828-b3db-4954-bbb4-907d853b23fc --query 'sort_by(actionExecutionDetails,&startTime)[].{Stage:stageName,Status:status,Result:output.executionResult.externalExecutionId,Error:output.executionResult.errorDetails.code,Artifact:output.outputArtifacts[0].s3location.key}' --output json
+[
+    {
+        "Stage": "Source",
+        "Status": "Succeeded",
+        "Result": "Ls0oqWhL7su8241Uv0ZW86q7t45kzV76",
+        "Error": null,
+        "Artifact": "tier2-multi-stage-pi/source_out/KxvHgqw.zip"
+    },
+    {
+        "Stage": "Build",
+        "Status": "Succeeded",
+        "Result": "tier2-multi-stage-pipeline-build:33928ebc-f30f-47cb-b7ad-f3eb3969b436",
+        "Error": null,
+        "Artifact": "tier2-multi-stage-pi/build_outp/I7BgWsb"
+    },
+    {
+        "Stage": "Test",
+        "Status": "Failed",
+        "Result": "tier2-multi-stage-pipeline-test:6c2c6efa-d22f-4ae5-b227-7c767fabea44",
+        "Error": "JobFailed",
+        "Artifact": null
+    }
+]
+$ aws codebuild batch-get-builds --ids tier2-multi-stage-pipeline-build:33928ebc-f30f-47cb-b7ad-f3eb3969b436 tier2-multi-stage-pipeline-test:6c2c6efa-d22f-4ae5-b227-7c767fabea44 --query "builds[].{Build:id,Number:buildNumber,Status:buildStatus,Seconds:sum(phases[?durationInSeconds].durationInSeconds),FailedPhases:phases[?phaseStatus=='FAILED'].[phaseType,contexts[0].statusCode]}" --output json
+[
+    {
+        "Build": "tier2-multi-stage-pipeline-build:33928ebc-f30f-47cb-b7ad-f3eb3969b436",
+        "Number": 3,
+        "Status": "SUCCEEDED",
+        "Seconds": 4,
+        "FailedPhases": []
+    },
+    {
+        "Build": "tier2-multi-stage-pipeline-test:6c2c6efa-d22f-4ae5-b227-7c767fabea44",
+        "Number": 3,
+        "Status": "FAILED",
+        "Seconds": 5,
+        "FailedPhases": [
+            [
+                "BUILD",
+                "COMMAND_EXECUTION_ERROR"
+            ]
+        ]
+    }
+]
+$ aws s3api get-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key tier2-multi-stage-pi/build_outp/I7BgWsb artifact-3.zip --query '{Size:ContentLength}' --output json
+{
+    "Size": 649
+}
+files in it: dist/app.txt, dist/app.txt.sha256, dist/version.txt
+dist/version.txt: app_version=one
+dist/version.txt: source_version=Ls0oqWhL7su8241Uv0ZW86q7t45kzV76
+app.txt in the artifact is the file of the source, by SHA-256: yes
+result of B5: PASS
+-- END BLOCK --
+-- BLOCK B6 --
+a request without credentials, over HTTPS:
+$ aws s3api head-object --bucket tier2-multi-stage-pipeline-5fb9d6b4 --key source/source.zip --no-sign-request
+refused, with the error code 403
+$ aws s3api list-objects-v2 --bucket tier2-multi-stage-pipeline-5fb9d6b4 --no-sign-request
+refused, with the error code AccessDenied
+plain HTTP, a simulation by the IAM policy simulator with the real policy of the bucket. No signed request was sent over plain HTTP, because it would show the access key ID on the network:
+$ aws iam simulate-custom-policy --policy-input-list '{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/*"}]}' --resource-policy '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":["arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/*","arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}' --resource-arns arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/source/source.zip --action-names s3:GetObject --caller-arn arn:aws:iam::<AWS_ACCOUNT_ID>:user/<REDACTED_USER> --context-entries ContextKeyName=aws:SecureTransport,ContextKeyValues=false,ContextKeyType=boolean --query 'EvaluationResults[].{Action:EvalActionName,Decision:EvalDecision}' --output json
+[
+    {
+        "Action": "s3:GetObject",
+        "Decision": "explicitDeny"
+    }
+]
+$ aws iam simulate-custom-policy --policy-input-list '{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/*"}]}' --resource-policy '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":["arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/*","arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}' --resource-arns arn:aws:s3:::tier2-multi-stage-pipeline-5fb9d6b4/source/source.zip --action-names s3:GetObject --caller-arn arn:aws:iam::<AWS_ACCOUNT_ID>:user/<REDACTED_USER> --context-entries ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean --query 'EvaluationResults[].{Action:EvalActionName,Decision:EvalDecision}' --output json
+[
+    {
+        "Action": "s3:GetObject",
+        "Decision": "allowed"
+    }
+]
+aws:SecureTransport is false for a request over plain HTTP and true for one over HTTPS
+result of B6: PASS
+-- END BLOCK --
+
+== SECTION 4: cleanup after destroy ==
+-- BLOCK DESTROY --
+the destroy script ran the command of this block after one typed yes given to the script
+$ terraform destroy -input=false -no-color -auto-approve
+Destroy complete! Resources: 21 destroyed.
+resource addresses in the state directly before the destroy, 21, from terraform state list; the data sources are left out:
+  aws_cloudwatch_event_rule.source_uploaded
+  aws_cloudwatch_event_target.pipeline
+  aws_cloudwatch_log_group.build
+  aws_cloudwatch_log_group.test
+  aws_codebuild_project.build
+  aws_codebuild_project.test
+  aws_codepipeline.main
+  aws_iam_role.codebuild
+  aws_iam_role.events
+  aws_iam_role.pipeline
+  aws_iam_role_policy.codebuild
+  aws_iam_role_policy.events
+  aws_iam_role_policy.pipeline
+  aws_s3_bucket.artifacts
+  aws_s3_bucket_lifecycle_configuration.artifacts
+  aws_s3_bucket_notification.artifacts
+  aws_s3_bucket_policy.artifacts
+  aws_s3_bucket_public_access_block.artifacts
+  aws_s3_bucket_server_side_encryption_configuration.artifacts
+  aws_s3_bucket_versioning.artifacts
+  random_id.bucket_suffix
+the list after the apply and the list before the destroy hold the same addresses: yes
+read back after the destroy: the state lists no resource, and nothing of this project's names was found in the account
+-- END BLOCK --
+-- BLOCK CLEANUP --
+each line is one read-only check of the account after the destroy
+the pipeline tier2-multi-stage-pipeline-pipeline: absent
+the CodeBuild project tier2-multi-stage-pipeline-build: absent
+the CodeBuild project tier2-multi-stage-pipeline-test: absent
+a log group whose name begins with /aws/codebuild/tier2-multi-stage-pipeline: absent
+a log group whose name begins with /aws/codepipeline/tier2-multi-stage-pipeline: absent
+the role tier2-multi-stage-pipeline-codebuild-role: absent
+the role tier2-multi-stage-pipeline-pipeline-role: absent
+the role tier2-multi-stage-pipeline-events-role: absent
+the rule tier2-multi-stage-pipeline-source-uploaded: absent
+the bucket tier2-multi-stage-pipeline-5fb9d6b4: absent
+any bucket whose name begins with tier2-multi-stage-pipeline: absent
+any resource of us-east-1 with the tag Project = tier2-multi-stage-pipeline: absent
+an instance or a network interface in the default VPC, which stays, vpc-051cf3bacc1eff110: absent
+the local state lists no resource: yes
+stays, because it is no resource of this project: the managed key aws/s3 of AWS, and the default VPC
+main cost items running in us-east-1, by plat-aws-check.py: none
+checks that were not absent at the first read and were read again: none
+result of the cleanup: PASS, nothing of this deployment is left running
+-- END BLOCK --

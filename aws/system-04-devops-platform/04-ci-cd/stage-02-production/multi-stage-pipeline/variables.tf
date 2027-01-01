@@ -16,6 +16,12 @@ variable "artifact_retention_days" {
   default     = 30
 }
 
+variable "log_retention_days" {
+  description = "Days CloudWatch Logs keeps the build logs"
+  type        = number
+  default     = 7
+}
+
 variable "source_object_key" {
   description = "S3 object key for the source artifact zip (pipeline trigger)"
   type        = string
