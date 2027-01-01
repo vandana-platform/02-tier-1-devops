@@ -9,7 +9,7 @@ output "artifact_bucket_arn" {
 }
 
 output "source_object_key" {
-  description = "S3 object key the pipeline polls for source changes"
+  description = "S3 object key whose upload starts the pipeline"
   value       = var.source_object_key
 }
 
